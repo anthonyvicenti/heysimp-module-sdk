@@ -104,3 +104,85 @@ rl.on('line', (l) => {
   const badWarnings = checkLiveFrame(doc, { facts: { phase: 'bogus', undeclared: 1 } });
   assert.equal(badWarnings.length, 2);
 });
+
+test('validateModule enforces host-parity plain-text, moduleId, and reader input rules', () => {
+  const base = {
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.studio',
+    moduleId: 'demo-game',
+    edition: '1.0.0',
+    hostVersions: [2],
+    capabilities: ['activity'],
+    title: 'Demo Game',
+    summary: 'Follow a demo game cleanly.',
+    recipe: {
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: {
+          phase: { type: 'choice', values: ['idle', 'active'] },
+          hp: { type: 'integer', min: 0, max: 100 },
+        },
+      },
+      context: 'Keep advice concise and factual.',
+      feedback: 'One short recommendation.',
+      rules: [
+        {
+          id: 'low-hp',
+          all: [{ field: 'hp', op: 'eq', value: 1 }],
+          frequency: 'perOccurrence',
+          ttlMs: 5000,
+          sampleLine: 'Hanging on at one health!',
+        },
+      ],
+    },
+    examples: [
+      {
+        name: 'Rising edge level rule',
+        steps: [
+          { atMs: 0, facts: { phase: 'active', hp: 10 }, expect: [] },
+          { atMs: 1000, facts: { phase: 'active', hp: 1 }, expect: ['low-hp'] },
+          { atMs: 2000, facts: { phase: 'idle', hp: 1 }, expect: [] },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(validateModule(base).qualifiedId, 'acme.studio.demo-game');
+  assert.ok(replayModule(base).every((step) => step.ok));
+
+  // Hybrid visual + connector is valid when image/window is also present.
+  const hybrid = structuredClone(base);
+  hybrid.recipe.reader.kind = 'visual';
+  hybrid.recipe.reader.inputs = ['sample', 'image', 'window', 'connector'];
+  assert.equal(validateModule(hybrid).inputs.length, 4);
+
+  // Visual without any visual input (connector-only) fails, matching host.
+  const badVisual = structuredClone(base);
+  badVisual.recipe.reader.kind = 'visual';
+  badVisual.recipe.reader.inputs = ['sample', 'connector'];
+  assert.throws(() => validateModule(badVisual), /recipe\.reader\.inputs/);
+
+  // Facts with window input fails, matching host.
+  const badFacts = structuredClone(base);
+  badFacts.recipe.reader.inputs = ['sample', 'window', 'connector'];
+  assert.throws(() => validateModule(badFacts), /recipe\.reader\.inputs/);
+
+  // Dots in moduleId fail, matching host.
+  assert.throws(() => validateModule({ ...base, moduleId: 'bad.id' }), /moduleId/);
+
+  // Markup/URLs/angle brackets fail, matching host plain-text guard.
+  assert.throws(() => validateModule({ ...base, title: 'HP < 10' }), /title/);
+  assert.throws(() => validateModule({ ...base, summary: 'See https://example.com' }), /summary/);
+
+  // Unknown properties fail closed.
+  assert.throws(() => validateModule({ ...base, extra: true }), /extra/);
+
+  // Cooldown on oncePerRun fails.
+  const badRule = structuredClone(base);
+  badRule.recipe.rules[0].frequency = 'oncePerRun';
+  badRule.recipe.rules[0].cooldownMs = 1000;
+  assert.throws(() => validateModule(badRule), /cooldownMs/);
+});

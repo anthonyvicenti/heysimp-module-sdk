@@ -6,8 +6,9 @@ HeySimp runs connectors with explicit user approval using `ELECTRON_RUN_AS_NODE=
 
 ## Principles
 
-- **Read-only sensors only:** Connectors observe local logs, local game APIs, or read-only files. Never inject into game memory or automate game inputs.
-- **Host validates every frame:** HeySimp validates every `frame` message against the module's declared `recipe.reader.fields` and `recipe.reader.rows` schema before anything reaches the UI or an adviser (Codex / Claude Code / BYOK).
+- **Sensor-first design:** Connectors should observe official local logs, local read-only game APIs, or local state files. Never inject into game memory or automate game inputs.
+- **Explicit user trust & integrity:** Because a connector executes local Node.js code under the user's account, HeySimp requires an explicit executable-connector trust confirmation on install, pins the connector's SHA-256 digest (failing closed if modified on disk), and scrubs host secrets from `process.env` before spawning.
+- **Host validates and timestamps every frame:** HeySimp validates every `frame` message against the module's declared `recipe.reader.fields` and `recipe.reader.rows` schema and stamps live frame times onto the host's own monotonic clock before anything reaches the UI or an adviser.
 - **Clean shutdown:** Sending `{"type":"stop"}` or closing `stdin` must immediately stop timers/watchers and exit cleanly with code `0`.
 
 ## Host -> Connector (`stdin`)

@@ -72,6 +72,13 @@ export interface ReplayStepResult {
 }
 
 export function canonicalize<T>(value: T): T;
-export function validateModule(raw: string | Buffer | Record<string, unknown>): ValidatedModule;
+export function validFact(spec: Record<string, unknown>, value: unknown): boolean;
+export function validateModule(raw: string | Buffer | Uint8Array | Record<string, unknown>): ValidatedModule;
 export function replayModule(validated: ValidatedModule | Record<string, unknown>): ReplayStepResult[];
-export function packModule(raw: string | Buffer | Record<string, unknown>): ValidatedModule & { bytes: Buffer };
+export function packModule(raw: string | Buffer | Uint8Array | Record<string, unknown>): ValidatedModule & { bytes: Buffer };
+export function findConnectorEntry(dir: string): string | null;
+export function checkLiveFrame(doc: Record<string, unknown>, frame: { facts?: FactsMap; rows?: RowsMap }): string[];
+export function runDevInspector(
+  dir: string,
+  opts?: { once?: boolean; connector?: string; config?: Record<string, unknown>; timeoutMs?: number; log?: (line: string) => void },
+): Promise<{ framesSeen: number; warnings: string[] }>;

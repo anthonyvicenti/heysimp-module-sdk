@@ -36,3 +36,4 @@ jobs:
           files: |
             dist/*.heymod
             dist/*-connector.cjs
+            dist/*-connector.mjs

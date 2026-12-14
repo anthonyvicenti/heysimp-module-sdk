@@ -7,7 +7,7 @@ import { runDevInspector } from '../src/devRunner.mjs';
 function usage() {
   console.error(
     'Usage:\n' +
-    '  heysimp-module init <dir> [--publisher <id>] [--id <moduleId>] [--name "<Title>"] [--connector]\n' +
+    '  heysimp-module init <dir> [--publisher <id>] [--id <moduleId>] [--name "<Title>"] [--connector | --hybrid]\n' +
     '  heysimp-module check <dir>\n' +
     '  heysimp-module replay <dir>\n' +
     '  heysimp-module pack <dir> [--out <file.heymod>]\n' +
@@ -22,6 +22,8 @@ function parseFlags(args) {
     const arg = args[i];
     if (arg === '--connector' && (!args[i + 1] || args[i + 1].startsWith('--'))) {
       flags.connector = true;
+    } else if (arg === '--hybrid') {
+      flags.hybrid = true;
     } else if (arg === '--once') {
       flags.once = true;
     } else if (arg.startsWith('--') && i + 1 < args.length) {
@@ -44,7 +46,13 @@ try {
     const publisherId = (flags.publisher || 'community.creator').toLowerCase();
     const moduleId = (flags.id || 'my-activity').toLowerCase();
     const title = flags.name || 'My HeySimp Activity';
-    const inputs = flags.connector ? ['sample', 'window', 'connector'] : ['sample', 'image', 'window'];
+    const hasConnector = Boolean(flags.connector || flags.hybrid);
+    const kind = flags.hybrid ? 'visual' : hasConnector ? 'facts' : 'visual';
+    const inputs = flags.hybrid
+      ? ['sample', 'image', 'window', 'connector']
+      : hasConnector
+        ? ['sample', 'connector']
+        : ['sample', 'image', 'window'];
     const doc = {
       format: 'heysimp.module',
       version: 2,
@@ -58,7 +66,7 @@ try {
       summary: `Live companion activity for ${title}.`,
       recipe: {
         reader: {
-          kind: flags.connector ? 'facts' : 'visual',
+          kind,
           version: 1,
           inputs,
           fields: {
@@ -99,7 +107,7 @@ try {
     };
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'module.json'), JSON.stringify(doc, null, 2) + '\n', 'utf8');
-    if (flags.connector) {
+    if (hasConnector) {
       mkdirSync(join(dir, 'src'), { recursive: true });
       writeFileSync(
         join(dir, 'src', 'connector.mjs'),

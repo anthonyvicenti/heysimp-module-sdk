@@ -11,8 +11,10 @@ export {
 } from './devRunner.mjs';
 export {
   PACK_BYTE_LIMIT,
+  REFERENCE_IDS,
   ModuleValidationError,
   canonicalize,
+  validFact,
   validateModule,
   replayModule,
   packModule,

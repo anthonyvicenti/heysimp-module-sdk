@@ -1,9 +1,29 @@
 {
   "name": "@heysimp/module-sdk",
-  "version": "1.0.0",
-  "description": "Open standard, CLI validator/packer, and stdio Connector SDK for standalone HeySimp module repositories.",
+  "version": "1.1.0",
+  "description": "Open standard, host-parity CLI validator/packer, live dev inspector, and stdio Connector SDK for standalone HeySimp module repositories.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/anthonyvicenti/heysimp-module-sdk",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anthonyvicenti/heysimp-module-sdk.git"
+  },
+  "keywords": [
+    "heysimp",
+    "ai-companion",
+    "module-sdk",
+    "connector",
+    "gaming",
+    "overlay"
+  ],
+  "files": [
+    "bin/",
+    "src/",
+    "template/",
+    "CONNECTOR_PROTOCOL.md",
+    "README.md"
+  ],
   "main": "./src/index.mjs",
   "types": "./src/index.d.ts",
   "bin": {
@@ -15,10 +35,11 @@
       "import": "./src/index.mjs"
     },
     "./protocol": "./src/protocol.mjs",
-    "./validator": "./src/moduleValidator.mjs"
+    "./validator": "./src/moduleValidator.mjs",
+    "./dev": "./src/devRunner.mjs"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.6.0"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"
