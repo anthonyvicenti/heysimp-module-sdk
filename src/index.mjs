@@ -5,6 +5,11 @@ export {
   runConnector,
 } from './protocol.mjs';
 export {
+  findConnectorEntry,
+  checkLiveFrame,
+  runDevInspector,
+} from './devRunner.mjs';
+export {
   PACK_BYTE_LIMIT,
   ModuleValidationError,
   canonicalize,

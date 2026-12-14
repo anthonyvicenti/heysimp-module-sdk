@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { packModule, replayModule, validateModule } from '../src/moduleValidator.mjs';
+import { runDevInspector } from '../src/devRunner.mjs';
 
 function usage() {
   console.error(
@@ -9,7 +10,8 @@ function usage() {
     '  heysimp-module init <dir> [--publisher <id>] [--id <moduleId>] [--name "<Title>"] [--connector]\n' +
     '  heysimp-module check <dir>\n' +
     '  heysimp-module replay <dir>\n' +
-    '  heysimp-module pack <dir> [--out <file.heymod>]',
+    '  heysimp-module pack <dir> [--out <file.heymod>]\n' +
+    '  heysimp-module dev <dir> [--once] [--connector <script>]',
   );
   process.exit(1);
 }
@@ -18,8 +20,10 @@ function parseFlags(args) {
   const flags = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--connector') {
+    if (arg === '--connector' && (!args[i + 1] || args[i + 1].startsWith('--'))) {
       flags.connector = true;
+    } else if (arg === '--once') {
+      flags.once = true;
     } else if (arg.startsWith('--') && i + 1 < args.length) {
       flags[arg.slice(2)] = args[++i];
     }
@@ -28,7 +32,7 @@ function parseFlags(args) {
 }
 
 const [command, target, ...rest] = process.argv.slice(2);
-if (!command || !target || !['init', 'check', 'replay', 'pack'].includes(command)) usage();
+if (!command || !target || !['init', 'check', 'replay', 'pack', 'dev'].includes(command)) usage();
 const flags = parseFlags(rest);
 const dir = resolve(target);
 
@@ -104,6 +108,15 @@ try {
       );
     }
     console.log(`Initialized HeySimp module in ${dir}`);
+    process.exit(0);
+  }
+
+  if (command === 'dev') {
+    const result = await runDevInspector(dir, {
+      once: flags.once === true,
+      connector: typeof flags.connector === 'string' ? flags.connector : undefined,
+    });
+    if (flags.once && result.framesSeen === 0) process.exit(1);
     process.exit(0);
   }
 
