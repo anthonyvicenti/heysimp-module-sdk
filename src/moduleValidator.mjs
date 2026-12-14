@@ -169,7 +169,7 @@ export function replayModule(validated) {
     const example = doc.examples[exIdx];
     const firedOnce = new Set();
     const lastFiredAt = new Map();
-    let prevFacts = {};
+    const ruleBefore = new Map();
 
     for (let stepIdx = 0; stepIdx < example.steps.length; stepIdx++) {
       const step = example.steps[stepIdx];
@@ -177,9 +177,18 @@ export function replayModule(validated) {
       const matched = [];
 
       for (const rule of rules) {
-        if (rule.frequency === 'oncePerRun' && firedOnce.has(rule.id)) continue;
+        const allKnown = rule.all.every((pred) => facts[pred.field] !== null && facts[pred.field] !== undefined);
+        if (!allKnown) continue;
+        const prevFacts = ruleBefore.get(rule.id) ?? {};
+        if (rule.frequency === 'oncePerRun' && firedOnce.has(rule.id)) {
+          ruleBefore.set(rule.id, facts);
+          continue;
+        }
         const last = lastFiredAt.get(rule.id);
-        if (rule.cooldownMs && last !== undefined && step.atMs - last < rule.cooldownMs) continue;
+        if (rule.cooldownMs && last !== undefined && step.atMs - last < rule.cooldownMs) {
+          ruleBefore.set(rule.id, facts);
+          continue;
+        }
 
         const allMatch = rule.all.every((pred) => {
           const cur = facts[pred.field];
@@ -200,6 +209,7 @@ export function replayModule(validated) {
           }
         });
 
+        ruleBefore.set(rule.id, facts);
         if (allMatch) {
           matched.push(rule.id);
           if (rule.frequency === 'oncePerRun') firedOnce.add(rule.id);
@@ -217,7 +227,6 @@ export function replayModule(validated) {
         ok: expected === actual,
         reason: expected === actual ? 'matched expected rules' : `expected [${expected}], got [${actual}]`,
       });
-      prevFacts = { ...prevFacts, ...Object.fromEntries(Object.entries(facts).filter(([, v]) => v !== null && v !== undefined)) };
     }
   }
   return results;
