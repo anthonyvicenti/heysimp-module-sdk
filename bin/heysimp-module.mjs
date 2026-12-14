@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { packModule, replayModule, validateModule } from '../src/moduleValidator.mjs';
+
+function usage() {
+  console.error(
+    'Usage:\n' +
+    '  heysimp-module init <dir> [--publisher <id>] [--id <moduleId>] [--name "<Title>"] [--connector]\n' +
+    '  heysimp-module check <dir>\n' +
+    '  heysimp-module replay <dir>\n' +
+    '  heysimp-module pack <dir> [--out <file.heymod>]',
+  );
+  process.exit(1);
+}
+
+function parseFlags(args) {
+  const flags = {};
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--connector') {
+      flags.connector = true;
+    } else if (arg.startsWith('--') && i + 1 < args.length) {
+      flags[arg.slice(2)] = args[++i];
+    }
+  }
+  return flags;
+}
+
+const [command, target, ...rest] = process.argv.slice(2);
+if (!command || !target || !['init', 'check', 'replay', 'pack'].includes(command)) usage();
+const flags = parseFlags(rest);
+const dir = resolve(target);
+
+try {
+  if (command === 'init') {
+    if (existsSync(join(dir, 'module.json'))) {
+      throw new Error(`module.json already exists in ${dir}`);
+    }
+    const publisherId = (flags.publisher || 'community.creator').toLowerCase();
+    const moduleId = (flags.id || 'my-activity').toLowerCase();
+    const title = flags.name || 'My HeySimp Activity';
+    const inputs = flags.connector ? ['sample', 'window', 'connector'] : ['sample', 'image', 'window'];
+    const doc = {
+      format: 'heysimp.module',
+      version: 2,
+      publisherId,
+      moduleId,
+      edition: '1.0.0',
+      hostVersions: [2],
+      capabilities: ['activity'],
+      remix: 'with-credit',
+      title,
+      summary: `Live companion activity for ${title}.`,
+      recipe: {
+        reader: {
+          kind: flags.connector ? 'facts' : 'visual',
+          version: 1,
+          inputs,
+          fields: {
+            phase: { type: 'choice', values: ['idle', 'active', 'end'] },
+            score: { type: 'integer', min: 0, max: 99999 },
+          },
+          target: {
+            name: title,
+            windows: [moduleId],
+            hint: `Open ${title} so HeySimp can follow along.`,
+          },
+        },
+        context: `Follow ${title} closely. Only describe facts present in the reading.`,
+        feedback: 'Keep callouts brief, helpful, and natural.',
+        rules: [
+          {
+            id: 'entered-active',
+            all: [
+              { field: 'phase', op: 'changed' },
+              { field: 'phase', op: 'eq', value: 'active' },
+            ],
+            frequency: 'oncePerRun',
+            ttlMs: 5000,
+            sampleLine: 'Game on — let us see how this round plays out!',
+          },
+        ],
+      },
+      examples: [
+        {
+          name: 'Match start',
+          steps: [
+            { atMs: 0, facts: { phase: 'idle', score: 0 }, expect: [] },
+            { atMs: 1000, facts: { phase: 'active', score: 10 }, expect: ['entered-active'] },
+            { atMs: 2000, facts: { phase: 'active', score: 20 }, expect: [] },
+          ],
+        },
+      ],
+    };
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'module.json'), JSON.stringify(doc, null, 2) + '\n', 'utf8');
+    if (flags.connector) {
+      mkdirSync(join(dir, 'src'), { recursive: true });
+      writeFileSync(
+        join(dir, 'src', 'connector.mjs'),
+        `import { runConnector } from '@heysimp/module-sdk';\n\nrunConnector({\n  name: ${JSON.stringify(title)},\n  version: '1.0.0',\n  start(ctx) {\n    ctx.status('Connected — waiting for live game state.');\n    return () => {};\n  },\n});\n`,
+        'utf8',
+      );
+    }
+    console.log(`Initialized HeySimp module in ${dir}`);
+    process.exit(0);
+  }
+
+  const raw = readFileSync(join(dir, 'module.json'));
+  if (command === 'check') {
+    const info = validateModule(raw);
+    console.log(`${info.qualifiedId} · ${info.document.edition} · ${info.inputs.join(', ')}`);
+  } else if (command === 'replay') {
+    const info = validateModule(raw);
+    const trace = replayModule(info);
+    for (const step of trace) {
+      console.log(`examples[${step.example}].steps[${step.step}] · ${step.ok ? 'OK' : 'FAIL'} · ${step.reason}`);
+    }
+    if (trace.some((step) => !step.ok)) process.exit(1);
+  } else if (command === 'pack') {
+    const packed = packModule(raw);
+    const outPath = flags.out ? resolve(flags.out) : join(dir, `${packed.document.moduleId}.heymod`);
+    writeFileSync(outPath, packed.bytes);
+    console.log(`Packed ${packed.bytes.length} bytes -> ${outPath}`);
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}

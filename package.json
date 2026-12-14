@@ -1,0 +1,26 @@
+{
+  "name": "@heysimp/module-sdk",
+  "version": "1.0.0",
+  "description": "Open standard, CLI validator/packer, and stdio Connector SDK for standalone HeySimp module repositories.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "bin": {
+    "heysimp-module": "./bin/heysimp-module.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    },
+    "./protocol": "./src/protocol.mjs",
+    "./validator": "./src/moduleValidator.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
