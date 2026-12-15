@@ -13,7 +13,7 @@ const ROOT_KEYS = new Set([
   'format', 'version', 'publisherId', 'moduleId', 'edition', 'hostVersions',
   'capabilities', 'remix', 'derivedFrom', 'title', 'summary', 'recipe', 'examples',
 ]);
-const RECIPE_KEYS = new Set(['reader', 'context', 'feedback', 'references', 'rules']);
+const RECIPE_KEYS = new Set(['reader', 'context', 'feedback', 'references', 'proactive', 'rules']);
 const READER_KEYS = new Set(['kind', 'version', 'inputs', 'fields', 'rows', 'target']);
 const TARGET_KEYS = new Set(['name', 'windows', 'hint']);
 const ROW_KEYS = new Set(['id', 'hint', 'when']);
@@ -167,7 +167,7 @@ export function validateModule(raw) {
 
   if (!isRecord(doc.recipe)) fail('recipe', 'Missing recipe object.');
   assertOnlyKeys(doc.recipe, RECIPE_KEYS, 'recipe');
-  const { reader, context, feedback, references, rules } = doc.recipe;
+  const { reader, context, feedback, references, proactive, rules } = doc.recipe;
 
   if (!isRecord(reader)) fail('recipe.reader', 'Missing reader spec.');
   assertOnlyKeys(reader, READER_KEYS, 'recipe.reader');
@@ -302,6 +302,10 @@ export function validateModule(raw) {
       if (seenRefs.has(ref)) fail(`recipe.references[${idx}]`, 'Remove duplicate reference.');
       seenRefs.add(ref);
     });
+  }
+
+  if (proactive !== undefined && proactive !== 'rules' && proactive !== 'changes') {
+    fail('recipe.proactive', 'Choose "rules" or "changes".');
   }
 
   if (!Array.isArray(rules) || rules.length < 1 || rules.length > 32) {

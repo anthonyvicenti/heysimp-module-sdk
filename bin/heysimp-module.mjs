@@ -11,7 +11,7 @@ function usage() {
     '  heysimp-module check <dir>\n' +
     '  heysimp-module replay <dir>\n' +
     '  heysimp-module pack <dir> [--out <file.heymod>]\n' +
-    '  heysimp-module dev <dir> [--once] [--connector <script>]',
+    '  heysimp-module dev <dir> [--once] [--demo] [--connector <script>]',
   );
   process.exit(1);
 }
@@ -26,6 +26,8 @@ function parseFlags(args) {
       flags.hybrid = true;
     } else if (arg === '--once') {
       flags.once = true;
+    } else if (arg === '--demo') {
+      flags.demo = true;
     } else if (arg.startsWith('--') && i + 1 < args.length) {
       flags[arg.slice(2)] = args[++i];
     }
@@ -111,7 +113,47 @@ try {
       mkdirSync(join(dir, 'src'), { recursive: true });
       writeFileSync(
         join(dir, 'src', 'connector.mjs'),
-        `import { runConnector } from '@heysimp/module-sdk';\n\nrunConnector({\n  name: ${JSON.stringify(title)},\n  version: '1.0.0',\n  start(ctx) {\n    ctx.status('Connected — waiting for live game state.');\n    return () => {};\n  },\n});\n`,
+        `// Self-contained HeySimp Connector Protocol v1 script (zero runtime dependencies so it runs in isolated profiles).
+import { createInterface } from 'node:readline';
+
+let sequence = 0;
+let stopFn = null;
+const emit = (payload) => process.stdout.write(JSON.stringify({ protocol: 1, ...payload }) + '\\n');
+
+emit({ type: 'ready', name: ${JSON.stringify(title)}, version: '1.0.0' });
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.type === 'start' && !stopFn) {
+    emit({ type: 'status', message: 'Connected — waiting for live state.' });
+    if (msg.config?.demo === true) {
+      const demoFrames = [
+        { facts: { phase: 'idle', score: 0 } },
+        { facts: { phase: 'active', score: 10 }, notes: ['Demo frame triggered entered-active rule.'] },
+        { facts: { phase: 'active', score: 20 } },
+      ];
+      for (const item of demoFrames) {
+        emit({ type: 'frame', sequence: ++sequence, atMs: Date.now() + sequence * 1000, ...item });
+      }
+    }
+    const timer = setInterval(() => {
+      // TODO: Read your app's log file or read-only local API and emit frames on state changes.
+    }, 5000);
+    stopFn = () => clearInterval(timer);
+  } else if (msg.type === 'stop') {
+    stopFn?.();
+    rl.close();
+    process.exit(0);
+  }
+});
+rl.on('close', () => {
+  stopFn?.();
+  process.exit(0);
+});
+`,
         'utf8',
       );
     }
@@ -122,6 +164,7 @@ try {
   if (command === 'dev') {
     const result = await runDevInspector(dir, {
       once: flags.once === true,
+      demo: flags.demo === true,
       connector: typeof flags.connector === 'string' ? flags.connector : undefined,
     });
     if (flags.once && result.framesSeen === 0) process.exit(1);

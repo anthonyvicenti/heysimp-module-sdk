@@ -1,6 +1,6 @@
 {
   "name": "@heysimp/module-sdk",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Open standard, host-parity CLI validator/packer, live dev inspector, and stdio Connector SDK for standalone HeySimp module repositories.",
   "type": "module",
   "license": "MIT",

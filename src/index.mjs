@@ -5,6 +5,7 @@ export {
   runConnector,
 } from './protocol.mjs';
 export {
+  selectConnectorName,
   findConnectorEntry,
   checkLiveFrame,
   runDevInspector,

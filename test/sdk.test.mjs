@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import {
   checkLiveFrame,
+  findConnectorEntry,
   packModule,
   parseConnectorOutput,
   replayModule,
   runConnector,
   runDevInspector,
+  selectConnectorName,
   validateModule,
 } from '../src/index.mjs';
 
@@ -185,4 +187,69 @@ test('validateModule enforces host-parity plain-text, moduleId, and reader input
   badRule.recipe.rules[0].frequency = 'oncePerRun';
   badRule.recipe.rules[0].cooldownMs = 1000;
   assert.throws(() => validateModule(badRule), /cooldownMs/);
+
+  // Optional proactive mode supports 'rules' and 'changes' and rejects other values.
+  const rulesOnly = structuredClone(base);
+  rulesOnly.recipe.proactive = 'rules';
+  assert.equal(validateModule(rulesOnly).qualifiedId, 'acme.studio.demo-game');
+  const ongoing = structuredClone(base);
+  ongoing.recipe.proactive = 'changes';
+  assert.equal(validateModule(ongoing).qualifiedId, 'acme.studio.demo-game');
+  const badProactive = structuredClone(base);
+  badProactive.recipe.proactive = 'always';
+  assert.throws(() => validateModule(badProactive), /recipe\.proactive/);
+});
+
+test('init --connector generates a self-contained script that runs from an isolated directory without node_modules', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'heysimp-isolated-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const proj = join(dir, 'proj');
+  const isolated = join(dir, 'clean-profile');
+  mkdirSync(isolated, { recursive: true });
+
+  execFileSync(process.execPath, [CLI, 'init', proj, '--publisher', 'acme', '--id', 'isolated-mod', '--name', 'Isolated Mod', '--connector']);
+  const copied = join(isolated, 'connector.mjs');
+  copyFileSync(join(proj, 'src', 'connector.mjs'), copied);
+
+  const logs = [];
+  const res = await runDevInspector(proj, { once: true, demo: true, connector: copied, log: (l) => logs.push(l) });
+  assert.ok(res.framesSeen >= 1);
+  assert.deepEqual(res.warnings, []);
+  assert.ok(logs.some((l) => l.includes('ready: Isolated Mod')));
+});
+
+test('checkLiveFrame enforces host row count, string length, and phase bounds and findConnectorEntry matches moduleId', (t) => {
+  const doc = {
+    recipe: {
+      reader: {
+        fields: {
+          phase: { type: 'choice', values: ['lobby', 'play'] },
+          note: { type: 'text' },
+        },
+        rows: [{ id: 'items', when: 'play', hint: 'Visible items' }],
+      },
+    },
+  };
+
+  assert.deepEqual(checkLiveFrame(doc, { facts: { phase: 'play', note: 'ok' }, rows: { items: Array(16).fill('x') } }), []);
+  const tooMany = checkLiveFrame(doc, { facts: { phase: 'play' }, rows: { items: Array(17).fill('x') } });
+  assert.ok(tooMany.some((w) => w.includes('host limit is 16')));
+  const wrongPhase = checkLiveFrame(doc, { facts: { phase: 'lobby' }, rows: { items: ['a'] } });
+  assert.ok(wrongPhase.some((w) => w.includes('only valid in phase "play"')));
+  const longSlot = checkLiveFrame(doc, { facts: { phase: 'play' }, rows: { items: ['a'.repeat(121)] } });
+  assert.ok(longSlot.some((w) => w.includes('up to 120 characters')));
+  const emptyText = checkLiveFrame(doc, { facts: { note: '   ' } });
+  assert.ok(emptyText.some((w) => w.includes('non-empty text')));
+
+  // Connector matching by moduleId rejects stale mismatches and selects exact match.
+  assert.equal(selectConnectorName(['my-game-connector.cjs', 'speedrun-connector.cjs'], 'speedrun'), 'speedrun-connector.cjs');
+  assert.throws(() => selectConnectorName(['my-game-connector.cjs'], 'speedrun'), /does not match module ID/);
+  assert.throws(() => selectConnectorName(['speedrun-connector.cjs', 'speedrun-connector.mjs'], 'speedrun'), /Multiple connector files match/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'heysimp-find-conn-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'dist'), { recursive: true });
+  writeFileSync(join(dir, 'dist', 'my-game-connector.cjs'), '// stale\n', 'utf8');
+  writeFileSync(join(dir, 'dist', 'speedrun-connector.cjs'), '// fresh\n', 'utf8');
+  assert.equal(findConnectorEntry(dir, 'speedrun'), join(dir, 'dist', 'speedrun-connector.cjs'));
 });
