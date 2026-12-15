@@ -7,7 +7,9 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import {
   checkLiveFrame,
+  detectFeatureCompatibility,
   findConnectorEntry,
+  moduleJsonSchema,
   packModule,
   parseConnectorOutput,
   replayModule,
@@ -252,4 +254,169 @@ test('checkLiveFrame enforces host row count, string length, and phase bounds an
   writeFileSync(join(dir, 'dist', 'my-game-connector.cjs'), '// stale\n', 'utf8');
   writeFileSync(join(dir, 'dist', 'speedrun-connector.cjs'), '// fresh\n', 'utf8');
   assert.equal(findConnectorEntry(dir, 'speedrun'), join(dir, 'dist', 'speedrun-connector.cjs'));
+});
+
+test('runConnector supports async start() cleanup and turns async startup rejections into fatal protocol errors', async () => {
+  const input1 = new PassThrough();
+  const output1 = new PassThrough();
+  const emitted1 = [];
+  output1.setEncoding('utf8');
+  output1.on('data', (chunk) => {
+    for (const line of chunk.split(/\r?\n/)) if (line.trim()) emitted1.push(parseConnectorOutput(line));
+  });
+  let cleanedUp = false;
+  let exitCode1 = null;
+  runConnector(
+    {
+      name: 'Async Sensor',
+      version: '1.0.0',
+      async start(ctx) {
+        await new Promise((r) => setTimeout(r, 15));
+        ctx.frame({ facts: { hp: 80 } });
+        return () => { cleanedUp = true; };
+      },
+    },
+    { input: input1, output: output1, exit: (code) => { exitCode1 = code; } },
+  );
+  input1.write(JSON.stringify({ protocol: 1, type: 'start', runId: 'r1', sourceId: 's1', generation: 1 }) + '\n');
+  await new Promise((r) => setTimeout(r, 40));
+  input1.write(JSON.stringify({ protocol: 1, type: 'stop' }) + '\n');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(cleanedUp, true);
+  assert.equal(exitCode1, 0);
+  assert.ok(emitted1.some((m) => m.type === 'frame' && m.facts.hp === 80));
+
+  // Async rejection must emit fatal protocol error and exit(1) instead of unhandled rejection crash.
+  const input2 = new PassThrough();
+  const output2 = new PassThrough();
+  const emitted2 = [];
+  output2.setEncoding('utf8');
+  output2.on('data', (chunk) => {
+    for (const line of chunk.split(/\r?\n/)) if (line.trim()) emitted2.push(parseConnectorOutput(line));
+  });
+  let exitCode2 = null;
+  runConnector(
+    {
+      name: 'Failing Async Sensor',
+      async start() {
+        await new Promise((r) => setTimeout(r, 10));
+        throw new Error('Local API port refused connection');
+      },
+    },
+    { input: input2, output: output2, exit: (code) => { exitCode2 = code; } },
+  );
+  input2.write(JSON.stringify({ protocol: 1, type: 'start', runId: 'r2', sourceId: 's2', generation: 1 }) + '\n');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(exitCode2, 1);
+  assert.ok(emitted2.some((m) => m.type === 'error' && m.fatal === true && m.message.includes('Local API port refused')));
+});
+
+test('v1.3 fuzz parity, plain-text prose colons, extended rule ops, any conditions, settings, schema, and DROPPED dev logs', async (t) => {
+  const doc = {
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.moba',
+    moduleId: 'league-coach',
+    edition: '1.0.0',
+    hostVersions: [2],
+    minAppVersion: '0.5.26',
+    capabilities: ['activity'],
+    title: 'Coach for your profile: tips',
+    summary: 'Reads live game data: health, gold, and objectives.',
+    recipe: {
+      sessionMinutes: 90,
+      references: ['league.items'],
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: {
+          hp: { type: 'integer', min: 0, max: 100 },
+          gold: { type: 'integer', min: 0, max: 20000 },
+          objective: { type: 'choice', values: ['none', 'dragon', 'baron'] },
+        },
+        settings: [
+          { id: 'autoConfigure', type: 'boolean', label: 'Enable game logs', default: false },
+        ],
+      },
+      context: 'Watch health and gold.',
+      feedback: 'Keep tips short.',
+      rules: [
+        {
+          id: 'low-hp',
+          all: [{ field: 'hp', op: 'crossBelow', value: 30 }],
+          frequency: 'perOccurrence',
+          cooldownMs: 0,
+          ttlMs: 5000,
+          sampleLine: 'HP dropped below 30!',
+        },
+        {
+          id: 'spike-or-objective',
+          any: [
+            { field: 'gold', op: 'gte', value: 1300 },
+            { field: 'objective', op: 'neq', value: 'none' },
+          ],
+          frequency: 'perOccurrence',
+          cooldownMs: 0,
+          ttlMs: 5000,
+          sampleLine: 'Spike or objective!',
+        },
+      ],
+    },
+    examples: [
+      {
+        name: 'HP drops from 45 to 22',
+        steps: [
+          { atMs: 0, facts: { hp: 45, gold: 800, objective: 'none' }, expect: [] },
+          { atMs: 1000, facts: { hp: 22, gold: 800, objective: 'none' }, expect: ['low-hp'] },
+          { atMs: 2000, facts: { hp: 18, gold: 800, objective: 'none' }, expect: [] },
+          { atMs: 3000, facts: { hp: 50, gold: null, objective: 'dragon' }, expect: ['spike-or-objective'] },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(validateModule(doc).qualifiedId, 'acme.moba.league-coach');
+  assert.ok(replayModule(doc).every((s) => s.ok));
+  const compat = detectFeatureCompatibility(doc);
+  assert.equal(compat.minRecommendedAppVersion, '0.5.26');
+  assert.ok(compat.features.includes('op:crossBelow'));
+
+  // Host-parity rejections: URI schemes with offending token, lone surrogates, dotless derivedFrom.qualifiedId, duplicate JSON keys.
+  assert.throws(() => validateModule({ ...doc, summary: 'See data:text/html,hi' }), /disallowed token "data:"/i);
+  assert.throws(() => validateModule({ ...doc, summary: 'Bad lone surrogate \uD800 here' }), /summary/);
+  assert.throws(
+    () => validateModule({ ...doc, derivedFrom: { qualifiedId: 'nodot', edition: '1.0.0', credit: 'A' } }),
+    /derivedFrom\.qualifiedId/,
+  );
+  assert.throws(() => validateModule('{"format":"heysimp.module","format":"heysimp.module"}'), /duplicate JSON field/i);
+
+  // JSON Schema export via function and CLI.
+  const schema = moduleJsonSchema();
+  assert.equal(schema.title, 'HeySimp Activity Module v2');
+  const dir = mkdtempSync(join(tmpdir(), 'heysimp-schema-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const schemaPath = join(dir, 'module.schema.json');
+  execFileSync(process.execPath, [CLI, 'schema', schemaPath]);
+  assert.equal(JSON.parse(readFileSync(schemaPath, 'utf8')).title, 'HeySimp Activity Module v2');
+
+  // Dev inspector logs DROPPED (host discards this entire frame) when an undeclared fact is sent.
+  writeFileSync(join(dir, 'module.json'), JSON.stringify(doc, null, 2));
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(
+    join(dir, 'src', 'connector.mjs'),
+    `import { createInterface } from 'node:readline';
+const emit = (o) => process.stdout.write(JSON.stringify({ protocol: 1, ...o }) + '\\n');
+emit({ type: 'ready', name: 'Bad', version: '1.0.0' });
+const rl = createInterface({ input: process.stdin });
+rl.on('line', (l) => {
+  const m = JSON.parse(l);
+  if (m.type === 'start') emit({ type: 'frame', atMs: 1000, facts: { hp: 50, extraBogus: 1 } });
+  if (m.type === 'stop') process.exit(0);
+});`,
+  );
+  const logs = [];
+  const res = await runDevInspector(dir, { once: true, log: (l) => logs.push(l) });
+  assert.equal(res.droppedFrames, 1);
+  assert.ok(logs.some((l) => l.includes('DROPPED (host discards this entire frame)')));
 });

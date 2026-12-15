@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { packModule, replayModule, validateModule } from '../src/moduleValidator.mjs';
+import { detectFeatureCompatibility, moduleJsonSchema, packModule, replayModule, validateModule } from '../src/moduleValidator.mjs';
 import { runDevInspector } from '../src/devRunner.mjs';
 
 function usage() {
@@ -11,7 +11,8 @@ function usage() {
     '  heysimp-module check <dir>\n' +
     '  heysimp-module replay <dir>\n' +
     '  heysimp-module pack <dir> [--out <file.heymod>]\n' +
-    '  heysimp-module dev <dir> [--once] [--demo] [--connector <script>]',
+    '  heysimp-module dev <dir> [--once] [--demo] [--connector <script>]\n' +
+    '  heysimp-module schema [out.json]',
   );
   process.exit(1);
 }
@@ -36,9 +37,10 @@ function parseFlags(args) {
 }
 
 const [command, target, ...rest] = process.argv.slice(2);
-if (!command || !target || !['init', 'check', 'replay', 'pack', 'dev'].includes(command)) usage();
+if (!command || !['init', 'check', 'replay', 'pack', 'dev', 'schema'].includes(command)) usage();
+if (command !== 'schema' && !target) usage();
 const flags = parseFlags(rest);
-const dir = resolve(target);
+const dir = target ? resolve(target) : process.cwd();
 
 try {
   if (command === 'init') {
@@ -161,13 +163,25 @@ rl.on('close', () => {
     process.exit(0);
   }
 
+  if (command === 'schema') {
+    const schemaJson = JSON.stringify(moduleJsonSchema(), null, 2) + '\n';
+    if (target) {
+      const outPath = resolve(target);
+      writeFileSync(outPath, schemaJson, 'utf8');
+      console.log(`Wrote JSON Schema -> ${outPath}`);
+    } else {
+      process.stdout.write(schemaJson);
+    }
+    process.exit(0);
+  }
+
   if (command === 'dev') {
     const result = await runDevInspector(dir, {
       once: flags.once === true,
       demo: flags.demo === true,
       connector: typeof flags.connector === 'string' ? flags.connector : undefined,
     });
-    if (flags.once && result.framesSeen === 0) process.exit(1);
+    if (flags.once && (result.framesSeen === 0 || result.droppedFrames === result.framesSeen)) process.exit(1);
     process.exit(0);
   }
 
@@ -175,6 +189,12 @@ rl.on('close', () => {
   if (command === 'check') {
     const info = validateModule(raw);
     console.log(`${info.qualifiedId} · ${info.document.edition} · ${info.inputs.join(', ')}`);
+    const compat = detectFeatureCompatibility(info.document);
+    if (compat.minRecommendedAppVersion && !info.document.minAppVersion) {
+      console.warn(
+        `Note: uses newer features (${compat.features.join(', ')}). Consider adding "minAppVersion": "${compat.minRecommendedAppVersion}" to module.json.`,
+      );
+    }
   } else if (command === 'replay') {
     const info = validateModule(raw);
     const trace = replayModule(info);

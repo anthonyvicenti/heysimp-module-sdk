@@ -121,6 +121,7 @@ export async function runDevInspector(dir, opts = {}) {
   });
 
   let framesSeen = 0;
+  let droppedFrames = 0;
   const warningsSeen = [];
   let finished = false;
 
@@ -161,7 +162,10 @@ export async function runDevInspector(dir, opts = {}) {
       log(`[dev] frame #${framesSeen}: facts=${JSON.stringify(msg.facts)}${msg.rows ? ` rows=${JSON.stringify(msg.rows)}` : ''}`);
       if (msg.extraContext) log(`[dev]   extraContext: ${msg.extraContext}`);
       if (msg.notes?.length) log(`[dev]   notes (${msg.notes.length}): ${msg.notes.join(' | ')}`);
-      for (const w of warnings) log(`[dev]   WARN: ${w}`);
+      if (warnings.length) {
+        droppedFrames++;
+        for (const w of warnings) log(`[dev]   DROPPED (host discards this entire frame): ${w}`);
+      }
       if (opts.once) stop();
     }
   });
@@ -172,13 +176,17 @@ export async function runDevInspector(dir, opts = {}) {
     }
   });
 
+  const defaultConfig = {};
+  for (const setting of validated.document.recipe?.reader?.settings ?? []) {
+    if (setting.default !== undefined) defaultConfig[setting.id] = setting.default;
+  }
   child.stdin.write(JSON.stringify({
     protocol: CONNECTOR_PROTOCOL_VERSION,
     type: 'start',
     runId: 'dev-run',
     sourceId: 'dev',
     generation: 1,
-    config: { ...(opts.demo ? { demo: true } : {}), ...(opts.config ?? {}) },
+    config: { ...defaultConfig, ...(opts.demo ? { demo: true } : {}), ...(opts.config ?? {}) },
   }) + '\n');
 
   const timeoutMs = opts.timeoutMs ?? (opts.once ? 5000 : 0);
@@ -188,5 +196,5 @@ export async function runDevInspector(dir, opts = {}) {
   if (timer) clearTimeout(timer);
   process.removeListener('SIGINT', onSigInt);
   rl.close();
-  return { framesSeen, warnings: warningsSeen };
+  return { framesSeen, droppedFrames, warnings: warningsSeen };
 }

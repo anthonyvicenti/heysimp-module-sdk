@@ -12,11 +12,14 @@ export {
 } from './devRunner.mjs';
 export {
   PACK_BYTE_LIMIT,
-  REFERENCE_IDS,
+  REFERENCE_ID_RE,
+  UNSAFE_TEXT_RE,
   ModuleValidationError,
   canonicalize,
   validFact,
   validateModule,
   replayModule,
   packModule,
+  detectFeatureCompatibility,
+  moduleJsonSchema,
 } from './moduleValidator.mjs';

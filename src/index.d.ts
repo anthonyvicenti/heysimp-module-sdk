@@ -3,6 +3,8 @@ import type { Readable, Writable } from 'node:stream';
 export const CONNECTOR_PROTOCOL_VERSION: 1;
 export const MAX_CONNECTOR_LINE_BYTES: number;
 export const PACK_BYTE_LIMIT: number;
+export const REFERENCE_ID_RE: RegExp;
+export const UNSAFE_TEXT_RE: RegExp;
 
 export type FactValue = number | boolean | string | null;
 export type FactsMap = Record<string, FactValue>;
@@ -30,7 +32,7 @@ export interface ConnectorContext {
 export interface ConnectorDefinition {
   name: string;
   version?: string;
-  start(ctx: ConnectorContext): (() => void) | void;
+  start(ctx: ConnectorContext): (() => void) | void | Promise<(() => void) | void>;
 }
 
 export interface ConnectorIO {
@@ -71,15 +73,22 @@ export interface ReplayStepResult {
   reason: string;
 }
 
+export interface FeatureCompatibility {
+  features: string[];
+  minRecommendedAppVersion: string | null;
+}
+
 export function canonicalize<T>(value: T): T;
 export function validFact(spec: Record<string, unknown>, value: unknown): boolean;
 export function validateModule(raw: string | Buffer | Uint8Array | Record<string, unknown>): ValidatedModule;
 export function replayModule(validated: ValidatedModule | Record<string, unknown>): ReplayStepResult[];
 export function packModule(raw: string | Buffer | Uint8Array | Record<string, unknown>): ValidatedModule & { bytes: Buffer };
+export function detectFeatureCompatibility(doc: Record<string, unknown>): FeatureCompatibility;
+export function moduleJsonSchema(): Record<string, unknown>;
 export function selectConnectorName(candidates: readonly string[], moduleId?: string): string | null;
 export function findConnectorEntry(dir: string, moduleId?: string): string | null;
 export function checkLiveFrame(doc: Record<string, unknown>, frame: { facts?: FactsMap; rows?: RowsMap }): string[];
 export function runDevInspector(
   dir: string,
   opts?: { once?: boolean; demo?: boolean; connector?: string; config?: Record<string, unknown>; timeoutMs?: number; log?: (line: string) => void },
-): Promise<{ framesSeen: number; warnings: string[] }>;
+): Promise<{ framesSeen: number; droppedFrames: number; warnings: string[] }>;

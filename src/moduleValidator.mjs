@@ -1,23 +1,30 @@
 export const PACK_BYTE_LIMIT = 256 * 1024;
-export const REFERENCE_IDS = Object.freeze(['battlegrounds.cards', 'battlegrounds.patch', 'battlegrounds.trends']);
+export const REFERENCE_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
 
 const EDITION_RE = /^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$/;
 const PUBLISHER_RE = /^[a-z0-9]+([.-][a-z0-9]+)*$/;
 const MODULE_ID_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const FIELD_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
-const UNSAFE_TEXT_RE = /[<>\\\u0000-\u0008\u000b\u000c\u000e-\u001f]|(?:[a-z]+:|^|\s|\.\.)\/|(?:javascript|data|file):/i;
+const LONE_SURROGATE_OR_NUL_RE = /[\u0000\ud800-\udfff]/u;
+export const UNSAFE_TEXT_RE =
+  /[<>\\\u0000-\u0008\u000b\u000c\u000e-\u001f]|(?:[a-z][a-z0-9+.-]*:|^|\s|\.\.)\/|\b(?:javascript|vbscript|data|file):(?=\S)/i;
+
 const VALID_INPUTS = new Set(['sample', 'image', 'window', 'connector']);
-const VALID_OPS = new Set(['changed', 'eq', 'gt', 'crossDownTo']);
+const VALID_OPS = new Set([
+  'changed', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'crossDownTo', 'crossBelow', 'crossAbove',
+]);
+const NUMERIC_OPS = new Set(['gt', 'gte', 'lt', 'lte', 'crossDownTo', 'crossBelow', 'crossAbove']);
+const EDGE_OPS = new Set(['changed', 'crossDownTo', 'crossBelow', 'crossAbove']);
 
 const ROOT_KEYS = new Set([
-  'format', 'version', 'publisherId', 'moduleId', 'edition', 'hostVersions',
+  'format', 'version', 'publisherId', 'moduleId', 'edition', 'hostVersions', 'minAppVersion',
   'capabilities', 'remix', 'derivedFrom', 'title', 'summary', 'recipe', 'examples',
 ]);
-const RECIPE_KEYS = new Set(['reader', 'context', 'feedback', 'references', 'proactive', 'rules']);
-const READER_KEYS = new Set(['kind', 'version', 'inputs', 'fields', 'rows', 'target']);
+const RECIPE_KEYS = new Set(['reader', 'context', 'feedback', 'references', 'proactive', 'sessionMinutes', 'rules']);
+const READER_KEYS = new Set(['kind', 'version', 'inputs', 'fields', 'rows', 'target', 'settings']);
 const TARGET_KEYS = new Set(['name', 'windows', 'hint']);
 const ROW_KEYS = new Set(['id', 'hint', 'when']);
-const RULE_KEYS = new Set(['id', 'all', 'frequency', 'cooldownMs', 'ttlMs', 'sampleLine']);
+const RULE_KEYS = new Set(['id', 'all', 'any', 'frequency', 'cooldownMs', 'ttlMs', 'sampleLine']);
 const EXAMPLE_KEYS = new Set(['name', 'steps']);
 const STEP_KEYS = new Set(['atMs', 'facts', 'rows', 'expect']);
 const DERIVED_KEYS = new Set(['qualifiedId', 'edition', 'credit']);
@@ -35,7 +42,22 @@ function fail(path, message) {
 }
 
 function isRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+}
+
+function checkUniqueKeys(source) {
+  const stack = [];
+  for (const [token] of source.matchAll(/[{}]|"(?:[^"\\]|\\.)*"\s*:?/g)) {
+    if (token === '{') stack.push(new Set());
+    else if (token === '}') stack.pop();
+    else if (token.endsWith(':')) {
+      const key = JSON.parse(token.slice(0, -1));
+      const keys = stack.at(-1);
+      if (keys?.has(key)) fail(key, 'Remove the duplicate JSON field.');
+      keys?.add(key);
+    }
+  }
 }
 
 function assertOnlyKeys(obj, allowed, path) {
@@ -49,15 +71,23 @@ function assertOnlyKeys(obj, allowed, path) {
   }
 }
 
+function assertDenseArray(value, path, min, max, label = 'entries') {
+  if (!Array.isArray(value) || value.length < min || value.length > max
+    || Reflect.ownKeys(value).length !== value.length + 1) {
+    fail(path, `Expected a dense list of ${min} to ${max} ${label}.`);
+  }
+}
+
 function assertPlainText(value, path, maxLength, pattern = /\S/) {
-  if (typeof value !== 'string' || !value.trim() || value.length > maxLength) {
-    fail(path, `Provide plain text up to ${maxLength} characters.`);
+  if (typeof value !== 'string' || !value.trim() || value.length > maxLength || LONE_SURROGATE_OR_NUL_RE.test(value)) {
+    fail(path, `Provide valid UTF-8 plain text up to ${maxLength} characters.`);
   }
   if (!pattern.test(value)) {
     fail(path, 'Use the expected identifier or format.');
   }
-  if (UNSAFE_TEXT_RE.test(value)) {
-    fail(path, 'Use plain text without markup, paths, or external URLs (avoid <, >, \\, or scheme:/).');
+  const bad = UNSAFE_TEXT_RE.exec(value);
+  if (bad) {
+    fail(path, `Use plain text without markup, paths, or external URLs (disallowed token "${bad[0]}").`);
   }
   return value;
 }
@@ -81,7 +111,7 @@ export function validFact(spec, value) {
     case 'boolean':
       return typeof value === 'boolean';
     case 'text':
-      return typeof value === 'string' && value.length <= 512 && Boolean(value.trim()) && !value.includes('\0') && !UNSAFE_TEXT_RE.test(value);
+      return typeof value === 'string' && value.length <= 512 && Boolean(value.trim()) && !value.includes('\0');
     case 'choice':
       return typeof value === 'string' && spec.values.includes(value);
     case 'integer':
@@ -108,7 +138,7 @@ export function canonicalize(value) {
     }
     return out;
   }
-  return value;
+  return value === 0 ? 0 : value;
 }
 
 /**
@@ -118,17 +148,26 @@ export function canonicalize(value) {
 export function validateModule(raw) {
   let doc = raw;
   if (typeof raw === 'string' || Buffer.isBuffer(raw) || raw instanceof Uint8Array) {
-    const bytes = Buffer.isBuffer(raw)
-      ? raw
-      : raw instanceof Uint8Array
-        ? Buffer.from(raw)
-        : Buffer.from(raw, 'utf8');
-    if (bytes.length > PACK_BYTE_LIMIT) fail('$', 'Module exceeds 256 KiB pack limit.');
+    let text;
+    if (typeof raw === 'string') {
+      if (raw.length > PACK_BYTE_LIMIT || Buffer.byteLength(raw, 'utf8') > PACK_BYTE_LIMIT) {
+        fail('$', 'Module exceeds 256 KiB pack limit.');
+      }
+      text = raw;
+    } else {
+      if (raw.byteLength > PACK_BYTE_LIMIT) fail('$', 'Module exceeds 256 KiB pack limit.');
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+      } catch {
+        fail('$', 'Use valid UTF-8 text.');
+      }
+    }
     try {
-      doc = JSON.parse(bytes.toString('utf8'));
+      doc = JSON.parse(text);
     } catch {
       fail('$', 'Invalid JSON.');
     }
+    checkUniqueKeys(text);
   }
   if (!isRecord(doc)) fail('$', 'Module root must be a JSON object.');
   assertOnlyKeys(doc, ROOT_KEYS, '');
@@ -140,21 +179,26 @@ export function validateModule(raw) {
   assertPlainText(doc.moduleId, 'moduleId', 128, MODULE_ID_RE);
   assertPlainText(doc.edition, 'edition', 64, EDITION_RE);
 
-  if (!Array.isArray(doc.hostVersions) || doc.hostVersions.length !== 1 || doc.hostVersions[0] !== 2) {
-    fail('hostVersions', 'Must be [2].');
+  assertDenseArray(doc.hostVersions, 'hostVersions', 1, 1);
+  if (doc.hostVersions[0] !== 2) fail('hostVersions[0]', 'Must be 2.');
+  if (doc.minAppVersion !== undefined) {
+    assertPlainText(doc.minAppVersion, 'minAppVersion', 64, EDITION_RE);
   }
-  if (!Array.isArray(doc.capabilities) || doc.capabilities.length !== 1 || doc.capabilities[0] !== 'activity') {
-    fail('capabilities', 'Must be ["activity"].');
-  }
+  assertDenseArray(doc.capabilities, 'capabilities', 1, 1);
+  if (doc.capabilities[0] !== 'activity') fail('capabilities[0]', 'Must be "activity".');
   if (doc.remix !== undefined && doc.remix !== 'closed' && doc.remix !== 'with-credit') {
     fail('remix', 'Must be "closed" or "with-credit".');
   }
 
   const qualifiedId = `${doc.publisherId}.${doc.moduleId}`;
+  if (qualifiedId.length > 128) fail('moduleId', 'Combined publisherId.moduleId exceeds 128 characters.');
   if (doc.derivedFrom !== undefined) {
     if (!isRecord(doc.derivedFrom)) fail('derivedFrom', 'Must be an object.');
     assertOnlyKeys(doc.derivedFrom, DERIVED_KEYS, 'derivedFrom');
     assertPlainText(doc.derivedFrom.qualifiedId, 'derivedFrom.qualifiedId', 128, PUBLISHER_RE);
+    if (!doc.derivedFrom.qualifiedId.includes('.')) {
+      fail('derivedFrom.qualifiedId', 'Use a qualified identifier containing a dot (publisher.module).');
+    }
     assertPlainText(doc.derivedFrom.edition, 'derivedFrom.edition', 64, EDITION_RE);
     assertPlainText(doc.derivedFrom.credit, 'derivedFrom.credit', 120);
     if (doc.derivedFrom.qualifiedId === qualifiedId) {
@@ -167,7 +211,7 @@ export function validateModule(raw) {
 
   if (!isRecord(doc.recipe)) fail('recipe', 'Missing recipe object.');
   assertOnlyKeys(doc.recipe, RECIPE_KEYS, 'recipe');
-  const { reader, context, feedback, references, proactive, rules } = doc.recipe;
+  const { reader, context, feedback, references, proactive, sessionMinutes, rules } = doc.recipe;
 
   if (!isRecord(reader)) fail('recipe.reader', 'Missing reader spec.');
   assertOnlyKeys(reader, READER_KEYS, 'recipe.reader');
@@ -176,9 +220,7 @@ export function validateModule(raw) {
   }
   if (reader.version !== 1) fail('recipe.reader.version', 'Must be 1.');
 
-  if (!Array.isArray(reader.inputs) || reader.inputs.length < 1 || reader.inputs.length > 4) {
-    fail('recipe.reader.inputs', 'Provide 1 to 4 unique inputs.');
-  }
+  assertDenseArray(reader.inputs, 'recipe.reader.inputs', 1, 4, 'inputs');
   const seenInputs = new Set();
   for (let i = 0; i < reader.inputs.length; i++) {
     const inp = reader.inputs[i];
@@ -207,9 +249,7 @@ export function validateModule(raw) {
     assertOnlyKeys(reader.target, TARGET_KEYS, 'recipe.reader.target');
     assertPlainText(reader.target.name, 'recipe.reader.target.name', 80);
     if (reader.target.windows !== undefined) {
-      if (!Array.isArray(reader.target.windows) || reader.target.windows.length < 1 || reader.target.windows.length > 8) {
-        fail('recipe.reader.target.windows', 'Provide 1 to 8 window title substrings.');
-      }
+      assertDenseArray(reader.target.windows, 'recipe.reader.target.windows', 1, 8, 'window patterns');
       const seenWin = new Set();
       reader.target.windows.forEach((w, idx) => {
         assertPlainText(w, `recipe.reader.target.windows[${idx}]`, 80);
@@ -219,6 +259,52 @@ export function validateModule(raw) {
     }
     if (reader.target.hint !== undefined) {
       assertPlainText(reader.target.hint, 'recipe.reader.target.hint', 240);
+    }
+  }
+
+  if (reader.settings !== undefined) {
+    assertDenseArray(reader.settings, 'recipe.reader.settings', 0, 12, 'settings');
+    if (reader.settings.length > 0 && !reader.inputs.includes('connector')) {
+      fail('recipe.reader.settings', 'Connector settings require "connector" in reader.inputs.');
+    }
+    const settingIds = new Set();
+    for (let i = 0; i < reader.settings.length; i++) {
+      const spath = `recipe.reader.settings[${i}]`;
+      const setting = reader.settings[i];
+      if (!isRecord(setting)) fail(spath, 'Setting must be an object.');
+      if (setting.type === 'boolean') {
+        assertOnlyKeys(setting, new Set(['id', 'type', 'label', 'description', 'default']), spath);
+        if (setting.default !== undefined && typeof setting.default !== 'boolean') {
+          fail(`${spath}.default`, 'Boolean setting default must be true or false.');
+        }
+      } else if (setting.type === 'text') {
+        assertOnlyKeys(setting, new Set(['id', 'type', 'label', 'description', 'default']), spath);
+        if (setting.default !== undefined) assertPlainText(setting.default, `${spath}.default`, 240);
+      } else if (setting.type === 'choice') {
+        assertOnlyKeys(setting, new Set(['id', 'type', 'label', 'description', 'values', 'default']), spath);
+        assertDenseArray(setting.values, `${spath}.values`, 1, 32, 'choices');
+        const seenChoices = new Set();
+        setting.values.forEach((v, idx) => {
+          assertPlainText(v, `${spath}.values[${idx}]`, 80);
+          if (seenChoices.has(v)) fail(`${spath}.values[${idx}]`, 'Remove duplicate choice value.');
+          seenChoices.add(v);
+        });
+        if (setting.default !== undefined) {
+          assertPlainText(setting.default, `${spath}.default`, 80);
+          if (!setting.values.includes(setting.default)) {
+            fail(`${spath}.default`, 'Default value must be one of the declared choices.');
+          }
+        }
+      } else {
+        fail(`${spath}.type`, 'Setting type must be boolean, text, or choice.');
+      }
+      assertPlainText(setting.id, `${spath}.id`, 64, FIELD_RE);
+      if (settingIds.has(setting.id) || Object.hasOwn(Object.prototype, setting.id)) {
+        fail(`${spath}.id`, 'Choose a distinct setting identifier.');
+      }
+      settingIds.add(setting.id);
+      assertPlainText(setting.label, `${spath}.label`, 80);
+      if (setting.description !== undefined) assertPlainText(setting.description, `${spath}.description`, 240);
     }
   }
 
@@ -244,9 +330,7 @@ export function validateModule(raw) {
       if (spec.min > spec.max) fail(fpath, 'min must be less than or equal to max.');
     } else if (spec.type === 'choice') {
       assertOnlyKeys(spec, new Set(['type', 'values']), fpath);
-      if (!Array.isArray(spec.values) || spec.values.length < 1 || spec.values.length > 64) {
-        fail(`${fpath}.values`, 'Choice field needs 1 to 64 unique values.');
-      }
+      assertDenseArray(spec.values, `${fpath}.values`, 1, 64, 'choice values');
       const seenVals = new Set();
       spec.values.forEach((v, idx) => {
         assertPlainText(v, `${fpath}.values[${idx}]`, 80);
@@ -263,9 +347,7 @@ export function validateModule(raw) {
   const rowIds = new Set();
   const rowSpecs = [];
   if (reader.rows !== undefined) {
-    if (!Array.isArray(reader.rows) || reader.rows.length > 8) {
-      fail('recipe.reader.rows', 'Rows must be an array of at most 8 entries.');
-    }
+    assertDenseArray(reader.rows, 'recipe.reader.rows', 0, 8, 'rows');
     for (let i = 0; i < reader.rows.length; i++) {
       const rpath = `recipe.reader.rows[${i}]`;
       const row = reader.rows[i];
@@ -291,14 +373,10 @@ export function validateModule(raw) {
   assertPlainText(feedback, 'recipe.feedback', 1024);
 
   if (references !== undefined) {
-    if (!Array.isArray(references) || references.length > REFERENCE_IDS.length) {
-      fail('recipe.references', 'Invalid references list.');
-    }
+    assertDenseArray(references, 'recipe.references', 0, 8, 'references');
     const seenRefs = new Set();
     references.forEach((ref, idx) => {
-      if (typeof ref !== 'string' || !REFERENCE_IDS.includes(ref)) {
-        fail(`recipe.references[${idx}]`, `Unsupported reference id "${String(ref)}".`);
-      }
+      assertPlainText(ref, `recipe.references[${idx}]`, 64, REFERENCE_ID_RE);
       if (seenRefs.has(ref)) fail(`recipe.references[${idx}]`, 'Remove duplicate reference.');
       seenRefs.add(ref);
     });
@@ -307,10 +385,11 @@ export function validateModule(raw) {
   if (proactive !== undefined && proactive !== 'rules' && proactive !== 'changes') {
     fail('recipe.proactive', 'Choose "rules" or "changes".');
   }
-
-  if (!Array.isArray(rules) || rules.length < 1 || rules.length > 32) {
-    fail('recipe.rules', 'Provide 1 to 32 rules.');
+  if (sessionMinutes !== undefined) {
+    assertSafeInteger(sessionMinutes, 'recipe.sessionMinutes', 5, 480);
   }
+
+  assertDenseArray(rules, 'recipe.rules', 1, 32, 'rules');
   const ruleIds = new Set();
   for (let i = 0; i < rules.length; i++) {
     const rpath = `recipe.rules[${i}]`;
@@ -333,46 +412,53 @@ export function validateModule(raw) {
     assertSafeInteger(rule.ttlMs, `${rpath}.ttlMs`, 1000, 30000);
     assertPlainText(rule.sampleLine, `${rpath}.sampleLine`, 240);
 
-    if (!Array.isArray(rule.all) || rule.all.length < 1 || rule.all.length > 8) {
-      fail(`${rpath}.all`, 'Rule needs 1 to 8 predicates.');
+    if (rule.all === undefined && rule.any === undefined) {
+      fail(rpath, 'Add at least one condition under all or any.');
     }
-    const seenPred = new Set();
-    for (let j = 0; j < rule.all.length; j++) {
-      const ppath = `${rpath}.all[${j}]`;
-      const pred = rule.all[j];
-      if (!isRecord(pred) || typeof pred.op !== 'string' || !VALID_OPS.has(pred.op)) {
-        fail(ppath, 'Use a supported predicate operator (changed, eq, gt, crossDownTo).');
-      }
-      if (pred.op === 'changed') {
-        assertOnlyKeys(pred, new Set(['op', 'field']), ppath);
-      } else {
-        assertOnlyKeys(pred, new Set(['op', 'field', 'value']), ppath);
-      }
-      if (typeof pred.field !== 'string' || !Object.hasOwn(reader.fields, pred.field)) {
-        fail(`${ppath}.field`, 'Choose a declared field.');
-      }
-      const spec = reader.fields[pred.field];
-      if (pred.op === 'gt' || pred.op === 'crossDownTo') {
-        if (spec.type !== 'integer' && spec.type !== 'number') {
-          fail(`${ppath}.value`, `Operator "${pred.op}" requires a numeric field.`);
+    const validatePredicateBranch = (branchName, list) => {
+      if (list === undefined) return;
+      assertDenseArray(list, `${rpath}.${branchName}`, 1, 8, 'predicates');
+      const seenPred = new Set();
+      for (let j = 0; j < list.length; j++) {
+        const ppath = `${rpath}.${branchName}[${j}]`;
+        const pred = list[j];
+        if (!isRecord(pred) || typeof pred.op !== 'string' || !VALID_OPS.has(pred.op)) {
+          fail(ppath, `Use a supported predicate operator (${[...VALID_OPS].join(', ')}).`);
         }
-        if (!validFact(spec, pred.value)) {
-          fail(`${ppath}.value`, 'Use a value within the declared field range.');
+        if (pred.op === 'changed') {
+          assertOnlyKeys(pred, new Set(['op', 'field']), ppath);
+        } else {
+          assertOnlyKeys(pred, new Set(['op', 'field', 'value']), ppath);
         }
-      } else if (pred.op === 'eq') {
-        if (!validFact(spec, pred.value)) {
-          fail(`${ppath}.value`, 'Use a value within the declared field range or choices.');
+        assertPlainText(pred.field, `${ppath}.field`, 64, FIELD_RE);
+        if (!Object.hasOwn(reader.fields, pred.field)) {
+          fail(`${ppath}.field`, 'Choose a declared field.');
         }
+        const spec = reader.fields[pred.field];
+        if (NUMERIC_OPS.has(pred.op)) {
+          assertFiniteNumber(pred.value, `${ppath}.value`);
+          if (spec.type !== 'integer' && spec.type !== 'number') {
+            fail(`${ppath}.op`, `Operator "${pred.op}" requires a numeric field.`);
+          }
+          if (!validFact(spec, pred.value)) {
+            fail(`${ppath}.value`, 'Use a value within the declared field range.');
+          }
+        } else if (pred.op === 'eq' || pred.op === 'neq') {
+          if (typeof pred.value === 'string') assertPlainText(pred.value, `${ppath}.value`, 512);
+          if (!validFact(spec, pred.value)) {
+            fail(`${ppath}.value`, 'Use a value within the declared field range or choices.');
+          }
+        }
+        const predKey = JSON.stringify(canonicalize(pred));
+        if (seenPred.has(predKey)) fail(ppath, 'Remove duplicate predicate.');
+        seenPred.add(predKey);
       }
-      const predKey = JSON.stringify(canonicalize(pred));
-      if (seenPred.has(predKey)) fail(ppath, 'Remove duplicate predicate.');
-      seenPred.add(predKey);
-    }
+    };
+    validatePredicateBranch('all', rule.all);
+    validatePredicateBranch('any', rule.any);
   }
 
-  if (!Array.isArray(doc.examples) || doc.examples.length < 1 || doc.examples.length > 256) {
-    fail('examples', 'Include 1 to 256 scripted replay examples.');
-  }
+  assertDenseArray(doc.examples, 'examples', 1, 256, 'scripted replay examples');
   let totalSteps = 0;
   for (let i = 0; i < doc.examples.length; i++) {
     const epath = `examples[${i}]`;
@@ -380,9 +466,7 @@ export function validateModule(raw) {
     if (!isRecord(ex)) fail(epath, 'Example must be an object.');
     assertOnlyKeys(ex, EXAMPLE_KEYS, epath);
     assertPlainText(ex.name, `${epath}.name`, 80);
-    if (!Array.isArray(ex.steps) || ex.steps.length < 1 || ex.steps.length > 256) {
-      fail(`${epath}.steps`, 'Example needs 1 to 256 steps.');
-    }
+    assertDenseArray(ex.steps, `${epath}.steps`, 1, 256, 'steps');
     totalSteps += ex.steps.length;
     if (totalSteps > 256) fail(`${epath}.steps`, 'Keep at most 256 steps across all examples.');
 
@@ -402,6 +486,7 @@ export function validateModule(raw) {
         fail(`${spath}.facts`, 'Step facts must be an object of at most 32 fields.');
       }
       for (const [k, v] of Object.entries(step.facts)) {
+        if (typeof v === 'string') assertPlainText(v, `${spath}.facts.${k}`, 512);
         if (!Object.hasOwn(reader.fields, k) || (v !== null && !validFact(reader.fields[k], v))) {
           fail(`${spath}.facts.${k}`, 'Choose a declared field and an allowed value or null.');
         }
@@ -416,18 +501,14 @@ export function validateModule(raw) {
           if (!rowDef || (rowDef.when !== undefined && rowDef.when !== step.facts.phase)) {
             fail(`${spath}.rows.${k}`, 'Choose a row visible in this phase.');
           }
-          if (!Array.isArray(slots) || slots.length > 16) {
-            fail(`${spath}.rows.${k}`, 'Row must have at most 16 slots.');
-          }
+          assertDenseArray(slots, `${spath}.rows.${k}`, 0, 16, 'slots');
           slots.forEach((slot, idx) => {
             if (slot !== null) assertPlainText(slot, `${spath}.rows.${k}[${idx}]`, 120);
           });
         }
       }
 
-      if (!Array.isArray(step.expect) || step.expect.length > 32) {
-        fail(`${spath}.expect`, 'Step expect must be an array of at most 32 rule IDs.');
-      }
+      assertDenseArray(step.expect, `${spath}.expect`, 0, 32, 'expected rule IDs');
       const seenExpect = new Set();
       step.expect.forEach((expectedId, idx) => {
         if (typeof expectedId !== 'string' || !ruleIds.has(expectedId)) {
@@ -462,10 +543,22 @@ function testPredicate(pred, before, current) {
       return past != null && past !== value;
     case 'crossDownTo':
       return typeof past === 'number' && past > pred.value && value === pred.value;
+    case 'crossBelow':
+      return typeof past === 'number' && typeof value === 'number' && past >= pred.value && value < pred.value;
+    case 'crossAbove':
+      return typeof past === 'number' && typeof value === 'number' && past <= pred.value && value > pred.value;
     case 'eq':
       return value === pred.value;
+    case 'neq':
+      return value !== pred.value;
     case 'gt':
       return typeof value === 'number' && value > pred.value;
+    case 'gte':
+      return typeof value === 'number' && value >= pred.value;
+    case 'lt':
+      return typeof value === 'number' && value < pred.value;
+    case 'lte':
+      return typeof value === 'number' && value <= pred.value;
     default:
       return false;
   }
@@ -473,7 +566,7 @@ function testPredicate(pred, before, current) {
 
 /**
  * Evaluate all scripted replay examples using exact host `evidence.ts` semantics
- * (deduplicated readings, pending partial holding with TTL, rising-edge level rules).
+ * (deduplicated readings, pending partial holding with TTL, rising-edge level rules, all + any).
  */
 export function replayModule(validated) {
   const info = validated.document ? validated : validateModule(validated);
@@ -523,17 +616,21 @@ export function replayModule(validated) {
           const held = memory?.pending && memory.pending.until > atMs ? memory.pending : undefined;
           const before = held?.before ?? previous ?? {};
           const until = held?.until ?? atMs + rule.ttlMs;
-          const partial = rule.all.some((p) => facts[p.field] == null);
-          if (partial) {
-            if (previous && rule.all.every((p) => facts[p.field] == null || testPredicate(p, before, facts))) {
-              result.pending = { before, until };
-            }
+          const allList = rule.all ?? [];
+          const anyList = rule.any ?? [];
+          const allFalsified = allList.some((p) => facts[p.field] != null && !testPredicate(p, before, facts));
+          const allHasNull = allList.some((p) => facts[p.field] == null);
+          const anyPassed = anyList.length === 0 || anyList.some((p) => facts[p.field] != null && testPredicate(p, before, facts));
+          const anyUncertain = anyList.length > 0 && !anyPassed && anyList.some((p) => facts[p.field] == null);
+          if (!allFalsified && (allHasNull || anyUncertain)) {
+            if (previous) result.pending = { before, until };
             result.active = Boolean(memory?.active);
             reason = 'Uncertain reading. Waiting for confirmation.';
             continue;
           }
-          result.active = rule.all.every((p) => testPredicate(p, before, facts));
-          const edge = rule.all.some((p) => p.op === 'changed' || p.op === 'crossDownTo');
+          result.active = !allFalsified && !allHasNull && anyPassed;
+          const edge = allList.some((p) => EDGE_OPS.has(p.op))
+            || anyList.some((p) => facts[p.field] != null && EDGE_OPS.has(p.op) && testPredicate(p, before, facts));
           if (!previous || !result.active || (!edge && memory?.active)) continue;
           if (atMs >= until) {
             reason = 'Moment expired.';
@@ -563,6 +660,196 @@ export function replayModule(validated) {
     }
   }
   return results;
+}
+
+/** Detect newer v2 schema features so authoring tools can recommend setting `minAppVersion`. */
+export function detectFeatureCompatibility(doc) {
+  const features = [];
+  const recipe = doc?.recipe ?? {};
+  const reader = recipe.reader ?? {};
+  if (recipe.proactive !== undefined) features.push('recipe.proactive');
+  if (recipe.sessionMinutes !== undefined) features.push('recipe.sessionMinutes');
+  if (Array.isArray(reader.settings) && reader.settings.length > 0) features.push('recipe.reader.settings');
+  const v13Ops = new Set(['neq', 'gte', 'lt', 'lte', 'crossBelow', 'crossAbove']);
+  for (const rule of recipe.rules ?? []) {
+    if (Array.isArray(rule.any) && rule.any.length > 0) features.push('recipe.rules[].any');
+    for (const pred of [...(rule.all ?? []), ...(rule.any ?? [])]) {
+      if (v13Ops.has(pred.op)) features.push(`op:${pred.op}`);
+    }
+  }
+  const unique = [...new Set(features)];
+  return {
+    features: unique,
+    minRecommendedAppVersion: unique.length ? '0.5.26' : null,
+  };
+}
+
+/** JSON Schema (Draft 2020-12) for IDE validation and autocomplete of `module.json`. */
+export function moduleJsonSchema() {
+  const id = { type: 'string', maxLength: 64, pattern: '^[a-zA-Z][a-zA-Z0-9_-]*$' };
+  const edition = { type: 'string', maxLength: 64, pattern: '^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){2}$' };
+  const numeric = { type: 'number', minimum: -9007199254740991, maximum: 9007199254740991 };
+  const scalar = { anyOf: [numeric, { type: 'boolean' }, { type: 'string', maxLength: 512, pattern: '\\S' }] };
+  const predicate = {
+    anyOf: [
+      { type: 'object', required: ['op', 'field'], additionalProperties: false, properties: { op: { enum: ['changed'] }, field: id } },
+      { type: 'object', required: ['op', 'field', 'value'], additionalProperties: false, properties: { op: { enum: ['eq', 'neq'] }, field: id, value: scalar } },
+      {
+        type: 'object',
+        required: ['op', 'field', 'value'],
+        additionalProperties: false,
+        properties: {
+          op: { enum: ['gt', 'gte', 'lt', 'lte', 'crossDownTo', 'crossBelow', 'crossAbove'] },
+          field: id,
+          value: numeric,
+        },
+      },
+    ],
+  };
+  return {
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    title: 'HeySimp Activity Module v2',
+    type: 'object',
+    additionalProperties: false,
+    required: ['format', 'version', 'publisherId', 'moduleId', 'edition', 'hostVersions', 'capabilities', 'title', 'summary', 'recipe', 'examples'],
+    properties: {
+      format: { const: 'heysimp.module' },
+      version: { const: 2 },
+      publisherId: { type: 'string', maxLength: 128, pattern: '^[a-z0-9]+([.-][a-z0-9]+)*$' },
+      moduleId: { type: 'string', maxLength: 128, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$' },
+      edition,
+      hostVersions: { type: 'array', minItems: 1, maxItems: 1, items: { const: 2 } },
+      minAppVersion: edition,
+      capabilities: { type: 'array', minItems: 1, maxItems: 1, items: { const: 'activity' } },
+      remix: { enum: ['closed', 'with-credit'] },
+      derivedFrom: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['qualifiedId', 'edition', 'credit'],
+        properties: {
+          qualifiedId: { type: 'string', maxLength: 128, pattern: '^[a-z0-9]+([.-][a-z0-9]+)*\\.[a-z0-9]+([.-][a-z0-9]+)*$' },
+          edition,
+          credit: { type: 'string', maxLength: 120, pattern: '\\S' },
+        },
+      },
+      title: { type: 'string', maxLength: 80, pattern: '\\S' },
+      summary: { type: 'string', maxLength: 300, pattern: '\\S' },
+      recipe: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['reader', 'context', 'feedback', 'rules'],
+        properties: {
+          reader: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['kind', 'version', 'inputs', 'fields'],
+            properties: {
+              kind: { enum: ['visual', 'facts'] },
+              version: { const: 1 },
+              inputs: { type: 'array', minItems: 1, maxItems: 4, uniqueItems: true, items: { enum: ['sample', 'image', 'window', 'connector'] } },
+              fields: {
+                type: 'object',
+                minProperties: 1,
+                maxProperties: 32,
+                propertyNames: id,
+                additionalProperties: {
+                  anyOf: [
+                    { type: 'object', additionalProperties: false, required: ['type', 'min', 'max'], properties: { type: { enum: ['integer', 'number'] }, min: numeric, max: numeric } },
+                    { type: 'object', additionalProperties: false, required: ['type', 'values'], properties: { type: { const: 'choice' }, values: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { type: 'string', maxLength: 80, pattern: '\\S' } } } },
+                    { type: 'object', additionalProperties: false, required: ['type'], properties: { type: { enum: ['boolean', 'text'] } } },
+                  ],
+                },
+              },
+              rows: {
+                type: 'array',
+                maxItems: 8,
+                items: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['id', 'hint'],
+                  properties: { id, hint: { type: 'string', maxLength: 256, pattern: '\\S' }, when: { type: 'string', maxLength: 80, pattern: '\\S' } },
+                },
+              },
+              target: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['name'],
+                properties: {
+                  name: { type: 'string', maxLength: 80, pattern: '\\S' },
+                  windows: { type: 'array', minItems: 1, maxItems: 8, uniqueItems: true, items: { type: 'string', maxLength: 80, pattern: '\\S' } },
+                  hint: { type: 'string', maxLength: 240, pattern: '\\S' },
+                },
+              },
+              settings: {
+                type: 'array',
+                maxItems: 12,
+                items: {
+                  anyOf: [
+                    { type: 'object', additionalProperties: false, required: ['id', 'type', 'label'], properties: { id, type: { const: 'boolean' }, label: { type: 'string', maxLength: 80, pattern: '\\S' }, description: { type: 'string', maxLength: 240, pattern: '\\S' }, default: { type: 'boolean' } } },
+                    { type: 'object', additionalProperties: false, required: ['id', 'type', 'label'], properties: { id, type: { const: 'text' }, label: { type: 'string', maxLength: 80, pattern: '\\S' }, description: { type: 'string', maxLength: 240, pattern: '\\S' }, default: { type: 'string', maxLength: 240, pattern: '\\S' } } },
+                    { type: 'object', additionalProperties: false, required: ['id', 'type', 'label', 'values'], properties: { id, type: { const: 'choice' }, label: { type: 'string', maxLength: 80, pattern: '\\S' }, description: { type: 'string', maxLength: 240, pattern: '\\S' }, values: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: { type: 'string', maxLength: 80, pattern: '\\S' } }, default: { type: 'string', maxLength: 80, pattern: '\\S' } } },
+                  ],
+                },
+              },
+            },
+          },
+          context: { type: 'string', maxLength: 2048, pattern: '\\S' },
+          feedback: { type: 'string', maxLength: 1024, pattern: '\\S' },
+          references: { type: 'array', maxItems: 8, uniqueItems: true, items: { type: 'string', maxLength: 64, pattern: REFERENCE_ID_RE.source } },
+          proactive: { enum: ['rules', 'changes'] },
+          sessionMinutes: { type: 'integer', minimum: 5, maximum: 480 },
+          rules: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 32,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['id', 'frequency', 'ttlMs', 'sampleLine'],
+              properties: {
+                id,
+                all: { type: 'array', minItems: 1, maxItems: 8, uniqueItems: true, items: predicate },
+                any: { type: 'array', minItems: 1, maxItems: 8, uniqueItems: true, items: predicate },
+                frequency: { enum: ['oncePerRun', 'perOccurrence'] },
+                cooldownMs: { type: 'integer', minimum: 0, maximum: 86400000 },
+                ttlMs: { type: 'integer', minimum: 1000, maximum: 30000 },
+                sampleLine: { type: 'string', maxLength: 240, pattern: '\\S' },
+              },
+            },
+          },
+        },
+      },
+      examples: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 256,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['name', 'steps'],
+          properties: {
+            name: { type: 'string', maxLength: 80, pattern: '\\S' },
+            steps: {
+              type: 'array',
+              minItems: 1,
+              maxItems: 256,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['atMs', 'facts', 'expect'],
+                properties: {
+                  atMs: { type: 'integer', minimum: 0, maximum: 86400000 },
+                  facts: { type: 'object', maxProperties: 32, propertyNames: id, additionalProperties: { anyOf: [scalar, { type: 'null' }] } },
+                  rows: { type: 'object', maxProperties: 8, propertyNames: id, additionalProperties: { type: 'array', maxItems: 16, items: { anyOf: [{ type: 'string', maxLength: 120, pattern: '\\S' }, { type: 'null' }] } } },
+                  expect: { type: 'array', maxItems: 32, uniqueItems: true, items: id },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
 }
 
 /** Validate, replay-verify, and pack a module document into deterministic UTF-8 `.heymod` bytes. */
