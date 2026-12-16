@@ -64,6 +64,7 @@ try {
       moduleId,
       edition: '1.0.0',
       hostVersions: [2],
+      minAppVersion: '0.5.27',
       capabilities: ['activity'],
       remix: 'with-credit',
       title,
@@ -85,6 +86,7 @@ try {
         },
         context: `Follow ${title} closely. Only describe facts present in the reading.`,
         feedback: 'Keep callouts brief, helpful, and natural.',
+        replyTimeoutMs: 25000,
         rules: [
           {
             id: 'entered-active',

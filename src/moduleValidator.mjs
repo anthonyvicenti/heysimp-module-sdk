@@ -20,11 +20,14 @@ const ROOT_KEYS = new Set([
   'format', 'version', 'publisherId', 'moduleId', 'edition', 'hostVersions', 'minAppVersion',
   'capabilities', 'remix', 'derivedFrom', 'title', 'summary', 'recipe', 'examples',
 ]);
-const RECIPE_KEYS = new Set(['reader', 'context', 'feedback', 'references', 'proactive', 'sessionMinutes', 'rules']);
+const RECIPE_KEYS = new Set([
+  'reader', 'context', 'feedback', 'references', 'proactive', 'sessionMinutes', 'replyTimeoutMs', 'roundEnd', 'rules',
+]);
 const READER_KEYS = new Set(['kind', 'version', 'inputs', 'fields', 'rows', 'target', 'settings']);
 const TARGET_KEYS = new Set(['name', 'windows', 'hint']);
 const ROW_KEYS = new Set(['id', 'hint', 'when']);
-const RULE_KEYS = new Set(['id', 'all', 'any', 'frequency', 'cooldownMs', 'ttlMs', 'sampleLine']);
+const RULE_KEYS = new Set(['id', 'all', 'any', 'frequency', 'cooldownMs', 'ttlMs', 'replyTimeoutMs', 'sampleLine']);
+const ROUND_END_KEYS = new Set(['field', 'value']);
 const EXAMPLE_KEYS = new Set(['name', 'steps']);
 const STEP_KEYS = new Set(['atMs', 'facts', 'rows', 'expect']);
 const DERIVED_KEYS = new Set(['qualifiedId', 'edition', 'credit']);
@@ -211,7 +214,7 @@ export function validateModule(raw) {
 
   if (!isRecord(doc.recipe)) fail('recipe', 'Missing recipe object.');
   assertOnlyKeys(doc.recipe, RECIPE_KEYS, 'recipe');
-  const { reader, context, feedback, references, proactive, sessionMinutes, rules } = doc.recipe;
+  const { reader, context, feedback, references, proactive, sessionMinutes, replyTimeoutMs, roundEnd, rules } = doc.recipe;
 
   if (!isRecord(reader)) fail('recipe.reader', 'Missing reader spec.');
   assertOnlyKeys(reader, READER_KEYS, 'recipe.reader');
@@ -277,9 +280,23 @@ export function validateModule(raw) {
         if (setting.default !== undefined && typeof setting.default !== 'boolean') {
           fail(`${spath}.default`, 'Boolean setting default must be true or false.');
         }
-      } else if (setting.type === 'text') {
+      } else if (setting.type === 'text' || setting.type === 'path') {
         assertOnlyKeys(setting, new Set(['id', 'type', 'label', 'description', 'default']), spath);
         if (setting.default !== undefined) assertPlainText(setting.default, `${spath}.default`, 240);
+      } else if (setting.type === 'number') {
+        assertOnlyKeys(setting, new Set(['id', 'type', 'label', 'description', 'min', 'max', 'default']), spath);
+        if (setting.min !== undefined) assertFiniteNumber(setting.min, `${spath}.min`);
+        if (setting.max !== undefined) assertFiniteNumber(setting.max, `${spath}.max`);
+        if (setting.min !== undefined && setting.max !== undefined && setting.min > setting.max) {
+          fail(spath, 'Set a minimum value less than or equal to the maximum.');
+        }
+        if (setting.default !== undefined) {
+          assertFiniteNumber(setting.default, `${spath}.default`);
+          if ((setting.min !== undefined && setting.default < setting.min)
+            || (setting.max !== undefined && setting.default > setting.max)) {
+            fail(`${spath}.default`, 'Default value must be within the declared number range.');
+          }
+        }
       } else if (setting.type === 'choice') {
         assertOnlyKeys(setting, new Set(['id', 'type', 'label', 'description', 'values', 'default']), spath);
         assertDenseArray(setting.values, `${spath}.values`, 1, 32, 'choices');
@@ -296,7 +313,7 @@ export function validateModule(raw) {
           }
         }
       } else {
-        fail(`${spath}.type`, 'Setting type must be boolean, text, or choice.');
+        fail(`${spath}.type`, 'Setting type must be boolean, text, path, number, or choice.');
       }
       assertPlainText(setting.id, `${spath}.id`, 64, FIELD_RE);
       if (settingIds.has(setting.id) || Object.hasOwn(Object.prototype, setting.id)) {
@@ -320,7 +337,7 @@ export function validateModule(raw) {
     }
     if (!isRecord(spec)) fail(fpath, 'Field spec must be an object.');
     if (spec.type === 'integer' || spec.type === 'number') {
-      assertOnlyKeys(spec, new Set(['type', 'min', 'max']), fpath);
+      assertOnlyKeys(spec, new Set(['type', 'min', 'max', 'label', 'hudPriority', 'volatile']), fpath);
       assertFiniteNumber(spec.min, `${fpath}.min`);
       assertFiniteNumber(spec.max, `${fpath}.max`);
       if (spec.type === 'integer') {
@@ -329,7 +346,7 @@ export function validateModule(raw) {
       }
       if (spec.min > spec.max) fail(fpath, 'min must be less than or equal to max.');
     } else if (spec.type === 'choice') {
-      assertOnlyKeys(spec, new Set(['type', 'values']), fpath);
+      assertOnlyKeys(spec, new Set(['type', 'values', 'label', 'hudPriority', 'volatile']), fpath);
       assertDenseArray(spec.values, `${fpath}.values`, 1, 64, 'choice values');
       const seenVals = new Set();
       spec.values.forEach((v, idx) => {
@@ -338,9 +355,14 @@ export function validateModule(raw) {
         seenVals.add(v);
       });
     } else if (spec.type === 'boolean' || spec.type === 'text') {
-      assertOnlyKeys(spec, new Set(['type']), fpath);
+      assertOnlyKeys(spec, new Set(['type', 'label', 'hudPriority', 'volatile']), fpath);
     } else {
       fail(fpath, 'Unsupported field type.');
+    }
+    if (spec.label !== undefined) assertPlainText(spec.label, `${fpath}.label`, 40);
+    if (spec.hudPriority !== undefined) assertSafeInteger(spec.hudPriority, `${fpath}.hudPriority`, 1, 32);
+    if (spec.volatile !== undefined && typeof spec.volatile !== 'boolean') {
+      fail(`${fpath}.volatile`, 'volatile must be true or false.');
     }
   }
 
@@ -388,6 +410,21 @@ export function validateModule(raw) {
   if (sessionMinutes !== undefined) {
     assertSafeInteger(sessionMinutes, 'recipe.sessionMinutes', 5, 480);
   }
+  if (replyTimeoutMs !== undefined) {
+    assertSafeInteger(replyTimeoutMs, 'recipe.replyTimeoutMs', 1000, 30000);
+  }
+  if (roundEnd !== undefined) {
+    if (!isRecord(roundEnd)) fail('recipe.roundEnd', 'roundEnd must be an object.');
+    assertOnlyKeys(roundEnd, ROUND_END_KEYS, 'recipe.roundEnd');
+    assertPlainText(roundEnd.field, 'recipe.roundEnd.field', 64, FIELD_RE);
+    if (!Object.hasOwn(reader.fields, roundEnd.field)) {
+      fail('recipe.roundEnd.field', 'Choose a declared field.');
+    }
+    if (typeof roundEnd.value === 'string') assertPlainText(roundEnd.value, 'recipe.roundEnd.value', 512);
+    if (!validFact(reader.fields[roundEnd.field], roundEnd.value)) {
+      fail('recipe.roundEnd.value', 'Use a value within the declared field range or choices.');
+    }
+  }
 
   assertDenseArray(rules, 'recipe.rules', 1, 32, 'rules');
   const ruleIds = new Set();
@@ -400,8 +437,11 @@ export function validateModule(raw) {
     if (ruleIds.has(rule.id)) fail(`${rpath}.id`, 'Use a unique rule name.');
     ruleIds.add(rule.id);
 
-    if (rule.frequency !== 'oncePerRun' && rule.frequency !== 'perOccurrence') {
-      fail(`${rpath}.frequency`, 'Choose oncePerRun or perOccurrence.');
+    if (rule.frequency !== 'oncePerRun' && rule.frequency !== 'oncePerMatch' && rule.frequency !== 'perOccurrence') {
+      fail(`${rpath}.frequency`, 'Choose oncePerRun, oncePerMatch, or perOccurrence.');
+    }
+    if (rule.frequency === 'oncePerMatch' && roundEnd === undefined) {
+      fail(`${rpath}.frequency`, 'oncePerMatch requires recipe.roundEnd to declare when a round or match ends.');
     }
     if (rule.cooldownMs !== undefined) {
       if (rule.frequency !== 'perOccurrence') {
@@ -410,6 +450,9 @@ export function validateModule(raw) {
       assertSafeInteger(rule.cooldownMs, `${rpath}.cooldownMs`, 0, 86_400_000);
     }
     assertSafeInteger(rule.ttlMs, `${rpath}.ttlMs`, 1000, 30000);
+    if (rule.replyTimeoutMs !== undefined) {
+      assertSafeInteger(rule.replyTimeoutMs, `${rpath}.replyTimeoutMs`, 1000, 30000);
+    }
     assertPlainText(rule.sampleLine, `${rpath}.sampleLine`, 240);
 
     if (rule.all === undefined && rule.any === undefined) {
@@ -574,12 +617,14 @@ export function replayModule(validated) {
   const fieldNames = Object.keys(doc.recipe.reader.fields);
   const rowDefs = doc.recipe.reader.rows ?? [];
   const rules = doc.recipe.rules;
+  const roundEnd = doc.recipe.roundEnd;
   const results = [];
 
   for (let exIdx = 0; exIdx < doc.examples.length; exIdx++) {
     const example = doc.examples[exIdx];
     let previous = null;
     let lastReading = null;
+    let roundEnded = false;
     let ruleState = new Map();
 
     for (let stepIdx = 0; stepIdx < example.steps.length; stepIdx++) {
@@ -603,18 +648,30 @@ export function replayModule(validated) {
         reason = 'Same reading. No new change.';
       } else {
         lastReading = reading;
+        const isRoundEnd = roundEnd !== undefined && facts[roundEnd.field] === roundEnd.value;
+        const startedNewRound = Boolean(roundEnd && roundEnded && !isRoundEnd && facts[roundEnd.field] != null);
+        const effectivePrevious = startedNewRound ? null : previous;
         const nextRules = new Map();
-        reason = !previous ? 'First reading. Waiting for a change.' : 'No matching change.';
+        reason = !previous
+          ? 'First reading. Waiting for a change.'
+          : startedNewRound
+            ? 'New round. Waiting for a change.'
+            : 'No matching change.';
         for (const rule of rules) {
-          const memory = ruleState.get(rule.id);
+          const rawMemory = ruleState.get(rule.id);
+          const memory = startedNewRound
+            ? (rule.frequency === 'oncePerMatch'
+              ? undefined
+              : rawMemory ? { active: false, fired: rawMemory.fired } : undefined)
+            : rawMemory;
           const result = { active: false, fired: memory?.fired };
           nextRules.set(rule.id, result);
-          if (rule.frequency === 'oncePerRun' && result.fired !== undefined) {
-            reason = 'Already celebrated this run.';
+          if ((rule.frequency === 'oncePerRun' || rule.frequency === 'oncePerMatch') && result.fired !== undefined) {
+            reason = rule.frequency === 'oncePerMatch' ? 'Already celebrated this match.' : 'Already celebrated this run.';
             continue;
           }
           const held = memory?.pending && memory.pending.until > atMs ? memory.pending : undefined;
-          const before = held?.before ?? previous ?? {};
+          const before = held?.before ?? effectivePrevious ?? {};
           const until = held?.until ?? atMs + rule.ttlMs;
           const allList = rule.all ?? [];
           const anyList = rule.any ?? [];
@@ -623,7 +680,7 @@ export function replayModule(validated) {
           const anyPassed = anyList.length === 0 || anyList.some((p) => facts[p.field] != null && testPredicate(p, before, facts));
           const anyUncertain = anyList.length > 0 && !anyPassed && anyList.some((p) => facts[p.field] == null);
           if (!allFalsified && (allHasNull || anyUncertain)) {
-            if (previous) result.pending = { before, until };
+            if (effectivePrevious) result.pending = { before, until };
             result.active = Boolean(memory?.active);
             reason = 'Uncertain reading. Waiting for confirmation.';
             continue;
@@ -631,7 +688,7 @@ export function replayModule(validated) {
           result.active = !allFalsified && !allHasNull && anyPassed;
           const edge = allList.some((p) => EDGE_OPS.has(p.op))
             || anyList.some((p) => facts[p.field] != null && EDGE_OPS.has(p.op) && testPredicate(p, before, facts));
-          if (!previous || !result.active || (!edge && memory?.active)) continue;
+          if (!effectivePrevious || !result.active || (!edge && memory?.active)) continue;
           if (atMs >= until) {
             reason = 'Moment expired.';
             continue;
@@ -645,6 +702,9 @@ export function replayModule(validated) {
         }
         ruleState = nextRules;
         previous = facts;
+        if (roundEnd) {
+          roundEnded = isRoundEnd ? true : (facts[roundEnd.field] == null ? roundEnded : false);
+        }
         if (matched.length) reason = `Matched ${matched.join(', ')}`;
       }
 
@@ -664,23 +724,38 @@ export function replayModule(validated) {
 
 /** Detect newer v2 schema features so authoring tools can recommend setting `minAppVersion`. */
 export function detectFeatureCompatibility(doc) {
-  const features = [];
+  const v0526 = [];
+  const v0527 = [];
   const recipe = doc?.recipe ?? {};
   const reader = recipe.reader ?? {};
-  if (recipe.proactive !== undefined) features.push('recipe.proactive');
-  if (recipe.sessionMinutes !== undefined) features.push('recipe.sessionMinutes');
-  if (Array.isArray(reader.settings) && reader.settings.length > 0) features.push('recipe.reader.settings');
-  const v13Ops = new Set(['neq', 'gte', 'lt', 'lte', 'crossBelow', 'crossAbove']);
-  for (const rule of recipe.rules ?? []) {
-    if (Array.isArray(rule.any) && rule.any.length > 0) features.push('recipe.rules[].any');
-    for (const pred of [...(rule.all ?? []), ...(rule.any ?? [])]) {
-      if (v13Ops.has(pred.op)) features.push(`op:${pred.op}`);
+  if (recipe.proactive !== undefined) v0526.push('recipe.proactive');
+  if (recipe.sessionMinutes !== undefined) v0526.push('recipe.sessionMinutes');
+  if (recipe.replyTimeoutMs !== undefined) v0527.push('recipe.replyTimeoutMs');
+  if (recipe.roundEnd !== undefined) v0527.push('recipe.roundEnd');
+  if (Array.isArray(reader.settings) && reader.settings.length > 0) {
+    v0526.push('recipe.reader.settings');
+    for (const s of reader.settings) {
+      if (s?.type === 'number' || s?.type === 'path') v0527.push(`setting:${s.type}`);
     }
   }
-  const unique = [...new Set(features)];
+  for (const spec of Object.values(reader.fields ?? {})) {
+    if (spec?.label !== undefined || spec?.hudPriority !== undefined || spec?.volatile !== undefined) {
+      v0527.push('recipe.reader.fields.presentation');
+    }
+  }
+  const v13Ops = new Set(['neq', 'gte', 'lt', 'lte', 'crossBelow', 'crossAbove']);
+  for (const rule of recipe.rules ?? []) {
+    if (rule.frequency === 'oncePerMatch') v0527.push('recipe.rules[].oncePerMatch');
+    if (rule.replyTimeoutMs !== undefined) v0527.push('recipe.rules[].replyTimeoutMs');
+    if (Array.isArray(rule.any) && rule.any.length > 0) v0526.push('recipe.rules[].any');
+    for (const pred of [...(rule.all ?? []), ...(rule.any ?? [])]) {
+      if (v13Ops.has(pred.op)) v0526.push(`op:${pred.op}`);
+    }
+  }
+  const unique = [...new Set([...v0526, ...v0527])];
   return {
     features: unique,
-    minRecommendedAppVersion: unique.length ? '0.5.26' : null,
+    minRecommendedAppVersion: v0527.length ? '0.5.27' : v0526.length ? '0.5.26' : null,
   };
 }
 
@@ -754,9 +829,42 @@ export function moduleJsonSchema() {
                 propertyNames: id,
                 additionalProperties: {
                   anyOf: [
-                    { type: 'object', additionalProperties: false, required: ['type', 'min', 'max'], properties: { type: { enum: ['integer', 'number'] }, min: numeric, max: numeric } },
-                    { type: 'object', additionalProperties: false, required: ['type', 'values'], properties: { type: { const: 'choice' }, values: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { type: 'string', maxLength: 80, pattern: '\\S' } } } },
-                    { type: 'object', additionalProperties: false, required: ['type'], properties: { type: { enum: ['boolean', 'text'] } } },
+                    {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['type', 'min', 'max'],
+                      properties: {
+                        type: { enum: ['integer', 'number'] },
+                        min: numeric,
+                        max: numeric,
+                        label: { type: 'string', maxLength: 40, pattern: '\\S' },
+                        hudPriority: { type: 'integer', minimum: 1, maximum: 32 },
+                        volatile: { type: 'boolean' },
+                      },
+                    },
+                    {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['type', 'values'],
+                      properties: {
+                        type: { const: 'choice' },
+                        values: { type: 'array', minItems: 1, maxItems: 64, uniqueItems: true, items: { type: 'string', maxLength: 80, pattern: '\\S' } },
+                        label: { type: 'string', maxLength: 40, pattern: '\\S' },
+                        hudPriority: { type: 'integer', minimum: 1, maximum: 32 },
+                        volatile: { type: 'boolean' },
+                      },
+                    },
+                    {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['type'],
+                      properties: {
+                        type: { enum: ['boolean', 'text'] },
+                        label: { type: 'string', maxLength: 40, pattern: '\\S' },
+                        hudPriority: { type: 'integer', minimum: 1, maximum: 32 },
+                        volatile: { type: 'boolean' },
+                      },
+                    },
                   ],
                 },
               },
@@ -786,7 +894,8 @@ export function moduleJsonSchema() {
                 items: {
                   anyOf: [
                     { type: 'object', additionalProperties: false, required: ['id', 'type', 'label'], properties: { id, type: { const: 'boolean' }, label: { type: 'string', maxLength: 80, pattern: '\\S' }, description: { type: 'string', maxLength: 240, pattern: '\\S' }, default: { type: 'boolean' } } },
-                    { type: 'object', additionalProperties: false, required: ['id', 'type', 'label'], properties: { id, type: { const: 'text' }, label: { type: 'string', maxLength: 80, pattern: '\\S' }, description: { type: 'string', maxLength: 240, pattern: '\\S' }, default: { type: 'string', maxLength: 240, pattern: '\\S' } } },
+                    { type: 'object', additionalProperties: false, required: ['id', 'type', 'label'], properties: { id, type: { enum: ['text', 'path'] }, label: { type: 'string', maxLength: 80, pattern: '\\S' }, description: { type: 'string', maxLength: 240, pattern: '\\S' }, default: { type: 'string', maxLength: 240, pattern: '\\S' } } },
+                    { type: 'object', additionalProperties: false, required: ['id', 'type', 'label'], properties: { id, type: { const: 'number' }, label: { type: 'string', maxLength: 80, pattern: '\\S' }, description: { type: 'string', maxLength: 240, pattern: '\\S' }, min: numeric, max: numeric, default: numeric } },
                     { type: 'object', additionalProperties: false, required: ['id', 'type', 'label', 'values'], properties: { id, type: { const: 'choice' }, label: { type: 'string', maxLength: 80, pattern: '\\S' }, description: { type: 'string', maxLength: 240, pattern: '\\S' }, values: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: { type: 'string', maxLength: 80, pattern: '\\S' } }, default: { type: 'string', maxLength: 80, pattern: '\\S' } } },
                   ],
                 },
@@ -798,6 +907,13 @@ export function moduleJsonSchema() {
           references: { type: 'array', maxItems: 8, uniqueItems: true, items: { type: 'string', maxLength: 64, pattern: REFERENCE_ID_RE.source } },
           proactive: { enum: ['rules', 'changes'] },
           sessionMinutes: { type: 'integer', minimum: 5, maximum: 480 },
+          replyTimeoutMs: { type: 'integer', minimum: 1000, maximum: 30000 },
+          roundEnd: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['field', 'value'],
+            properties: { field: id, value: scalar },
+          },
           rules: {
             type: 'array',
             minItems: 1,
@@ -810,9 +926,10 @@ export function moduleJsonSchema() {
                 id,
                 all: { type: 'array', minItems: 1, maxItems: 8, uniqueItems: true, items: predicate },
                 any: { type: 'array', minItems: 1, maxItems: 8, uniqueItems: true, items: predicate },
-                frequency: { enum: ['oncePerRun', 'perOccurrence'] },
+                frequency: { enum: ['oncePerRun', 'oncePerMatch', 'perOccurrence'] },
                 cooldownMs: { type: 'integer', minimum: 0, maximum: 86400000 },
                 ttlMs: { type: 'integer', minimum: 1000, maximum: 30000 },
+                replyTimeoutMs: { type: 'integer', minimum: 1000, maximum: 30000 },
                 sampleLine: { type: 'string', maxLength: 240, pattern: '\\S' },
               },
             },

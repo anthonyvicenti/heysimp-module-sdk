@@ -420,3 +420,101 @@ rl.on('line', (l) => {
   assert.equal(res.droppedFrames, 1);
   assert.ok(logs.some((l) => l.includes('DROPPED (host discards this entire frame)')));
 });
+
+test('manifest presentation fields, number/path settings, replyTimeoutMs, roundEnd, and oncePerMatch replay parity', () => {
+  const doc = {
+    format: 'heysimp.module',
+    version: 2,
+    publisherId: 'acme.studio',
+    moduleId: 'multi-round',
+    edition: '1.0.0',
+    hostVersions: [2],
+    minAppVersion: '0.5.26',
+    capabilities: ['activity'],
+    title: 'Multi-Round Activity',
+    summary: 'Tracks multiple rounds inside one long session.',
+    recipe: {
+      replyTimeoutMs: 25000,
+      roundEnd: { field: 'phase', value: 'end' },
+      reader: {
+        kind: 'facts',
+        version: 1,
+        inputs: ['sample', 'connector'],
+        fields: {
+          phase: { type: 'choice', values: ['prep', 'play', 'end'], label: 'Phase', hudPriority: 1 },
+          turn: { type: 'integer', min: 1, max: 50, label: 'Turn', hudPriority: 2 },
+          hp: { type: 'integer', min: 0, max: 100, label: 'Health', hudPriority: 3 },
+          timer: { type: 'integer', min: 0, max: 300, volatile: true },
+        },
+        settings: [
+          { id: 'logsDir', type: 'path', label: 'Logs folder', description: 'Optional custom folder.' },
+          { id: 'pollMs', type: 'number', label: 'Poll interval', min: 100, max: 5000, default: 400 },
+        ],
+      },
+      context: 'Follow each round cleanly.',
+      feedback: 'Keep callouts brief.',
+      rules: [
+        {
+          id: 'low-hp',
+          all: [{ field: 'hp', op: 'lte', value: 10 }],
+          frequency: 'oncePerMatch',
+          ttlMs: 5000,
+          replyTimeoutMs: 20000,
+          sampleLine: 'Watch your health!',
+        },
+        {
+          id: 'session-milestone',
+          all: [{ field: 'turn', op: 'eq', value: 2 }],
+          frequency: 'oncePerRun',
+          ttlMs: 5000,
+          sampleLine: 'First turn 2 of the session!',
+        },
+        {
+          id: 'round-over',
+          all: [{ field: 'phase', op: 'eq', value: 'end' }],
+          frequency: 'oncePerMatch',
+          ttlMs: 8000,
+          sampleLine: 'Round wrapped!',
+        },
+      ],
+    },
+    examples: [
+      {
+        name: 'Two consecutive rounds with an unreadable null frame between them',
+        steps: [
+          { atMs: 0, facts: { phase: 'prep', turn: 1, hp: 30, timer: 45 }, expect: [] },
+          { atMs: 1000, facts: { phase: 'play', turn: 2, hp: 8, timer: 30 }, expect: ['low-hp', 'session-milestone'] },
+          { atMs: 2000, facts: { phase: 'end', turn: 3, hp: 0, timer: 0 }, expect: ['round-over'] },
+          // Unreadable/loading frame between rounds MUST preserve roundEnded so next round still re-arms oncePerMatch!
+          { atMs: 2500, facts: { phase: null, turn: null, hp: null, timer: null }, expect: [] },
+          // New round starts: baseline frame, no false trigger from previous round's end state
+          { atMs: 3000, facts: { phase: 'prep', turn: 1, hp: 30, timer: 45 }, expect: [] },
+          // Round 2: oncePerMatch re-arms (low-hp fires), oncePerRun stays silent (session-milestone does not)
+          { atMs: 4000, facts: { phase: 'play', turn: 2, hp: 9, timer: 25 }, expect: ['low-hp'] },
+          { atMs: 5000, facts: { phase: 'end', turn: 4, hp: 0, timer: 0 }, expect: ['round-over'] },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(validateModule(doc).qualifiedId, 'acme.studio.multi-round');
+  assert.equal(detectFeatureCompatibility(doc).minRecommendedAppVersion, '0.5.27');
+  const trace = replayModule(doc);
+  assert.ok(trace.every((step) => step.ok), JSON.stringify(trace, null, 2));
+
+  // oncePerMatch requires recipe.roundEnd
+  const noRoundEnd = structuredClone(doc);
+  delete noRoundEnd.recipe.roundEnd;
+  assert.throws(() => validateModule(noRoundEnd), /oncePerMatch requires recipe\.roundEnd/);
+
+  // number setting default must stay within [min, max]
+  const badSetting = structuredClone(doc);
+  badSetting.recipe.reader.settings[1].default = 9999;
+  assert.throws(() => validateModule(badSetting), /within the declared number range/);
+
+  // Schema includes new fields
+  const schema = moduleJsonSchema();
+  assert.ok(schema.properties.recipe.properties.roundEnd);
+  assert.ok(schema.properties.recipe.properties.replyTimeoutMs);
+  assert.ok(schema.properties.recipe.properties.rules.items.properties.frequency.enum.includes('oncePerMatch'));
+});
